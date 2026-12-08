@@ -1,34 +1,73 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: var(--font-inter);
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 /* Enable class-based dark mode used by ThemeContext */
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --surface-canvas: #f6f7f9;
+  --surface-card: #ffffff;
+  --surface-muted: #eef2ff;
+  --surface-sidebar: #0f172a;
+  --ink-primary: #111827;
+  --ink-secondary: #64748b;
+  --ink-muted: #94a3b8;
+  --line-subtle: #e6e8ec;
+  --brand-primary: #2563eb;
+  --brand-primary-hover: #1d4ed8;
+  --brand-emerald: #10b981;
+}
+
+.dark {
+  --surface-canvas: #090e17;
+  --surface-card: #0f172a;
+  --surface-muted: #162032;
+  --surface-sidebar: #0b1120;
+  --ink-primary: #f8fafc;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --line-subtle: #1e293b;
+  --brand-primary: #3b82f6;
+  --brand-primary-hover: #2563eb;
+  --brand-emerald: #10b981;
+}
+
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50 antialiased;
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    @apply font-sans antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-blue-900/50 dark:selection:text-blue-100;
   }
 }
 
-/* Blob animation used in Login/Register backgrounds */
-@keyframes blob {
-  0% { transform: translate(0px, 0px) scale(1); }
-  33% { transform: translate(30px, -50px) scale(1.1); }
-  66% { transform: translate(-20px, 20px) scale(0.9); }
-  100% { transform: translate(0px, 0px) scale(1); }
+.font-display {
+  font-family: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
-.animate-blob {
-  animation: blob 7s infinite;
+/* Subtle clinical scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-.animation-delay-2000 {
-  animation-delay: 2s;
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.animation-delay-4000 {
-  animation-delay: 4s;
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
 }

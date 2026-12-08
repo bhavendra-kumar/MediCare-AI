@@ -1,152 +1,245 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Download, FileText, Activity, AlertCircle, TrendingUp, Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  ArrowLeft,
+  Calendar,
+  Download,
+  ExternalLink,
+  FileText,
+  Info,
+  Loader2,
+  MessageSquare,
+} from "lucide-react";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
-import { TypographyH1, TypographyP } from "@/components/ui/typography";
-
+import { toast } from "sonner";
+import api from "@/services/api";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import {
+  AnalysisContent,
+  IndicatorList,
+} from "@/components/reports/AnalysisContent";
+import {
+  extractIndicatorsFromAnalysis,
+  formatClinicalDate,
+} from "@/lib/clinical";
+import type { ReportRecord } from "@/components/reports/ReportsList";
 
 export function ReportDetails() {
   const params = useParams();
-  const id = params?.id as string;
+  const rawId = (params?.id as string) || "";
+  const decodedId = decodeURIComponent(rawId);
   const router = useRouter();
   const reportRef = useRef<HTMLDivElement>(null);
+
+  const [report, setReport] = useState<ReportRecord | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
 
-  const handleExportPDF = async () => {
-    if (!reportRef.current) return;
+  useEffect(() => {
+    const fetchReport = async () => {
+      try {
+        const res = await api.get("/reports/history?page=1&limit=100");
+        if (res.data?.success) {
+          const list: ReportRecord[] = res.data.data ?? [];
+          const found =
+            list.find((r) => r.filename === decodedId) ||
+            list.find((_, idx) => String(idx) === decodedId) ||
+            null;
+          setReport(found);
+        }
+      } catch {
+        toast.error("Could not load report details.");
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    fetchReport();
+  }, [decodedId]);
 
+  const handleExportPDF = async () => {
+    if (!report) return;
+    setIsExporting(true);
     try {
-      setIsExporting(true);
-      const canvas = await html2canvas(reportRef.current, {
-        scale: 2,
-        useCORS: true,
-        logging: false,
-        backgroundColor: document.documentElement.classList.contains("dark") ? "#020617" : "#ffffff",
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
       });
 
-      const imgData = canvas.toDataURL("image/png");
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-      pdf.addImage(imgData, "PNG", 0, 0, pdfWidth, pdfHeight);
-      pdf.save(`Medical_Report_${id || "Analysis"}.pdf`);
-    } catch (error) {
-      console.error("Error generating PDF:", error);
+      if (reportRef.current) {
+        try {
+          const canvas = await html2canvas(reportRef.current, {
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            backgroundColor: "#ffffff",
+            onclone: (doc) => {
+              // Ensure deterministic light print palette so html2canvas handles CSS cleanly
+              doc.documentElement.classList.remove("dark");
+            },
+          });
+          const imgData = canvas.toDataURL("image/png");
+          const pdfWidth = pdf.internal.pageSize.getWidth();
+          const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+          pdf.addImage(imgData, "PNG", 0, 0, pdfWidth, pdfHeight);
+          pdf.save(`MediCare_Report_${report.filename}.pdf`);
+          toast.success("PDF downloaded");
+          return;
+        } catch {
+          // Fall back to structured text PDF if CSS color parser fails in html2canvas
+        }
+      }
+
+      pdf.setFontSize(16);
+      pdf.text(`MediCare AI — Medical Report Summary`, 14, 18);
+      pdf.setFontSize(11);
+      pdf.text(`Document: ${report.filename}`, 14, 26);
+      pdf.text(`Date: ${formatClinicalDate(report.created_at)}`, 14, 32);
+      const lines = pdf.splitTextToSize(
+        report.analysis.replace(/\*\*/g, ""),
+        180
+      );
+      pdf.setFontSize(10);
+      pdf.text(lines, 14, 42);
+      pdf.save(`MediCare_Report_${report.filename}.pdf`);
+      toast.success("PDF downloaded");
+    } catch {
+      toast.error("Failed to generate PDF");
     } finally {
       setIsExporting(false);
     }
   };
 
+  if (isLoading) {
+    return (
+      <div className="max-w-4xl mx-auto space-y-6 pb-8">
+        <Skeleton className="h-12 w-72" />
+        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
+  if (!report) {
+    return (
+      <div className="max-w-3xl mx-auto py-8">
+        <EmptyState
+          icon={FileText}
+          title="Report not found"
+          description="We could not locate this medical report in your records. It may have been deleted."
+          action={
+            <Button onClick={() => router.push("/reports")}>
+              <ArrowLeft className="h-4 w-4" />
+              Back to Medical Reports
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  const indicators = extractIndicatorsFromAnalysis(report.analysis);
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => router.push("/reports")}>
-          <ArrowLeft className="h-5 w-5" />
-        </Button>
-        <div>
-          <TypographyH1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Comprehensive Blood Panel</TypographyH1>
-          <TypographyP className="text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-1">
-            <FileText className="h-4 w-4" /> Validated • Oct 4, 2023
-          </TypographyP>
+    <div className="max-w-4xl mx-auto space-y-6 pb-10">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={() => router.push("/reports")}
+            aria-label="Back to reports"
+            className="shrink-0 mt-0.5"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50 truncate">
+                {report.filename}
+              </h1>
+              <Badge variant="success">Analyzed</Badge>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 tabular-nums">
+              <Calendar className="h-3.5 w-3.5" />
+              Uploaded {formatClinicalDate(report.created_at)}
+            </p>
+          </div>
         </div>
-        <div className="ml-auto">
-          <Button variant="outline" className="gap-2" onClick={handleExportPDF} disabled={isExporting}>
-            {isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/chat?report=${encodeURIComponent(report.filename)}`}>
+              <MessageSquare className="h-3.5 w-3.5" />
+              Ask AI About Report
+            </Link>
+          </Button>
+          {report.file_url && (
+            <Button variant="outline" size="sm" asChild>
+              <a
+                href={report.file_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Original File
+              </a>
+            </Button>
+          )}
+          <Button
+            size="sm"
+            onClick={handleExportPDF}
+            disabled={isExporting}
+          >
+            {isExporting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
             {isExporting ? "Exporting..." : "Download PDF"}
           </Button>
         </div>
       </div>
 
-      <div ref={reportRef} className="space-y-6 p-1 rounded-xl bg-white dark:bg-slate-950">
-        <Card className="border-sky-200 shadow-sm dark:border-sky-900/50">
-          <CardHeader className="bg-sky-50/50 border-b border-sky-100 dark:bg-slate-900/50 dark:border-slate-800">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Activity className="h-5 w-5 text-sky-600" />
-              AI Summary
-            </CardTitle>
+      {/* Printable Clinical Report Sheet */}
+      <div ref={reportRef} className="space-y-6">
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+          <Info className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>
+            This summary was generated from the text extracted from your uploaded
+            document. Always review official laboratory ranges and clinical
+            interpretations with a licensed physician.
+          </span>
+        </div>
+
+        {indicators.length > 0 && (
+          <Card>
+            <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+              <CardTitle>Medical Indicators Highlighted</CardTitle>
+            </CardHeader>
+            <CardContent className="pt-4">
+              <IndicatorList indicators={indicators} />
+            </CardContent>
+          </Card>
+        )}
+
+        <Card>
+          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+            <CardTitle>Structured AI Explanation</CardTitle>
           </CardHeader>
-          <CardContent className="pt-6 text-slate-700 dark:text-slate-300 space-y-4">
-            <TypographyP>
-              Your overall blood panel indicates a generally healthy profile. Your complete blood count (CBC) and basic metabolic panel are within normal ranges. However, there are two mild anomalies to observe.
-            </TypographyP>
-            <ul className="list-disc pl-5 space-y-2">
-              <li>Vitamin D levels are slightly below optimal (24 ng/mL vs. recommended 30-100 ng/mL).</li>
-              <li>LDL Cholesterol is borderline high (135 mg/dL), though HDL and Triglycerides are excellent.</li>
-            </ul>
+          <CardContent className="pt-5">
+            <AnalysisContent text={report.analysis} />
           </CardContent>
         </Card>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg flex items-center gap-2">
-                <AlertCircle className="h-5 w-5 text-amber-500" />
-                Key Findings
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex justify-between items-center p-3 rounded-lg bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/30">
-                <div>
-                  <TypographyP className="font-semibold text-slate-900 dark:text-white">Vitamin D, 25-OH</TypographyP>
-                  <TypographyP className="text-sm text-slate-500 dark:text-slate-400">Reference: 30 - 100 ng/mL</TypographyP>
-                </div>
-                <div className="text-right">
-                  <TypographyP className="font-bold text-red-600 dark:text-red-400">24 ng/mL</TypographyP>
-                  <span className="text-xs font-semibold text-red-600 bg-red-100 px-2 py-0.5 rounded-full dark:bg-red-900/50 dark:text-red-300">LOW</span>
-                </div>
-              </div>
-
-              <div className="flex justify-between items-center p-3 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30">
-                <div>
-                  <TypographyP className="font-semibold text-slate-900 dark:text-white">LDL Cholesterol</TypographyP>
-                  <TypographyP className="text-sm text-slate-500 dark:text-slate-400">Reference: &lt;100 mg/dL</TypographyP>
-                </div>
-                <div className="text-right">
-                  <TypographyP className="font-bold text-amber-600 dark:text-amber-400">135 mg/dL</TypographyP>
-                  <span className="text-xs font-semibold text-amber-600 bg-amber-100 px-2 py-0.5 rounded-full dark:bg-amber-900/50 dark:text-amber-300">HIGH</span>
-                </div>
-              </div>
-
-              <div className="flex justify-between items-center p-3 rounded-lg bg-green-50 dark:bg-green-950/20 border border-green-100 dark:border-green-900/30">
-                <div>
-                  <TypographyP className="font-semibold text-slate-900 dark:text-white">Fasting Glucose</TypographyP>
-                  <TypographyP className="text-sm text-slate-500 dark:text-slate-400">Reference: 70 - 99 mg/dL</TypographyP>
-                </div>
-                <div className="text-right">
-                  <TypographyP className="font-bold text-green-700 dark:text-green-500">88 mg/dL</TypographyP>
-                  <span className="text-xs font-semibold text-green-700 bg-green-100 px-2 py-0.5 rounded-full dark:bg-green-900/50 dark:text-green-300">NORMAL</span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg flex items-center gap-2">
-                <TrendingUp className="h-5 w-5 text-green-500" />
-                Recommendations
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="prose dark:prose-invert text-sm max-w-none text-slate-700 dark:text-slate-300">
-                <TypographyP className="font-semibold text-slate-900 dark:text-white mb-2">To address your current findings:</TypographyP>
-                <ol className="list-decimal pl-4 space-y-3">
-                  <li><strong>Increase Vitamin D Intake:</strong> Consider a daily supplement of 2000 IU of Vitamin D3. Try to get 15 minutes of sun exposure daily.</li>
-                  <li><strong>Dietary Adjustments for LDL:</strong> Reduce saturated fats (found in red meat, full-fat dairy) and increase soluble fiber (oats, beans, fruits).</li>
-                  <li><strong>Follow-up:</strong> Schedule a brief check-in with your primary care provider next week to discuss maintaining optimal cholesterol levels.</li>
-                </ol>
-              </div>
-              <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800">
-                <Button className="w-full">Schedule Provider Follow-up</Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
       </div>
     </div>
   );

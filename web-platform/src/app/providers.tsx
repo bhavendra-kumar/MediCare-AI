@@ -10,7 +10,14 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     <ThemeProvider defaultTheme="light" storageKey="medicare-ui-theme-v3">
       <AuthProvider>
         {children}
-        <Toaster position="top-right" richColors />
+        <Toaster
+          position="top-right"
+          richColors
+          toastOptions={{
+            className:
+              "!rounded-xl !border !border-slate-200 dark:!border-slate-800 !shadow-sm !text-sm",
+          }}
+        />
       </AuthProvider>
     </ThemeProvider>
   );

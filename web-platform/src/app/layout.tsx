@@ -1,17 +1,30 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import Providers from "./providers";
 
 const inter = Inter({
   subsets: ["latin"],
   variable: "--font-inter",
+  display: "swap",
+});
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  variable: "--font-jakarta",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-jetbrains-mono",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "MediCare AI - AI-Powered Medical Diagnosis",
+  title: "MediCare AI — Personal Clinical Intelligence & Care Management",
   description:
-    "MediCare AI is an AI-powered medical assistant that provides accurate and efficient health assessments. Get instant answers to medical queries, analyze lab reports, detect skin conditions, and book doctor appointments—all in one seamless platform.",
+    "MediCare AI is a patient-centered health intelligence platform for understanding medical reports, exploring symptoms with an AI assistant, reviewing skin concerns, and booking doctor consultations.",
 };
 
 export default function RootLayout({
@@ -20,11 +33,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} h-full`} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={`${inter.variable} ${plusJakartaSans.variable} ${jetbrainsMono.variable} h-full`}
+      suppressHydrationWarning
+    >
       <body className="min-h-full flex flex-col font-sans">
         <Providers>{children}</Providers>
       </body>
     </html>
   );
 }
-

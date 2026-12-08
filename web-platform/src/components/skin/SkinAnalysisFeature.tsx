@@ -1,36 +1,133 @@
 "use client";
 
-import React, { useState } from "react";
-import { Camera, Upload, AlertTriangle, Info, CheckCircle2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { TypographyH1, TypographyH3, TypographyP } from "@/components/ui/typography";
-import api from "@/services/api";
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Info,
+  MessageSquare,
+  RotateCcw,
+  ScanLine,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
+import api from "@/services/api";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import { formatClinicalDate } from "@/lib/clinical";
 
+interface SkinAnalysisResult {
+  condition: string;
+  confidence: number;
+  severity: "Low" | "Medium" | "High" | string;
+  recommendation: string;
+}
+
+interface SkinHistoryRecord {
+  _id?: string;
+  image_url?: string;
+  created_at?: string;
+  analysis: SkinAnalysisResult | string;
+}
+
+function getSeverityBadgeVariant(severity?: string) {
+  const s = (severity || "").toLowerCase();
+  if (s === "high") return "danger" as const;
+  if (s === "medium") return "warning" as const;
+  return "success" as const;
+}
+
+function formatConfidence(value: number): string {
+  if (isNaN(value)) return "—";
+  const pct = value <= 1 && value > 0 ? value * 100 : value;
+  return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
+function normalizeConfidencePercent(value: number): number {
+  if (isNaN(value)) return 0;
+  const pct = value <= 1 && value > 0 ? value * 100 : value;
+  return Math.min(100, Math.max(0, pct));
+}
 
 export function SkinAnalysisFeature() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [result, setResult] = useState<{
-    condition: string;
-    confidence: number;
-    severity: "Low" | "Medium" | "High";
-    recommendation: string;
-  } | null>(null);
+  const [result, setResult] = useState<SkinAnalysisResult | null>(null);
+  const [history, setHistory] = useState<SkinHistoryRecord[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const fetchHistory = async () => {
+    try {
+      const res = await api.get("/skin/history");
+      if (res.data?.success) {
+        setHistory((res.data.data ?? []).slice().reverse());
+      }
+    } catch {
+      // Non-blocking if history fails
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const initHistory = async () => {
+      try {
+        const res = await api.get("/skin/history");
+        if (active && res.data?.success) {
+          setHistory((res.data.data ?? []).slice().reverse());
+        }
+      } catch {
+        // Non-blocking if history fails
+      } finally {
+        if (active) setIsLoadingHistory(false);
+      }
+    };
+    initHistory();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleFile = (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please select a valid image file (JPG, PNG, WebP).");
+      return;
+    }
+    setSelectedFile(file);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setImagePreview(reader.result as string);
+      setResult(null);
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setSelectedFile(file);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setImagePreview(reader.result as string);
-        setResult(null);
-      };
-      reader.readAsDataURL(file);
-    }
+    if (file) handleFile(file);
+  };
+
+  const handleReset = () => {
+    setSelectedFile(null);
+    setImagePreview(null);
+    setResult(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const analyzeImage = async () => {
@@ -48,119 +145,349 @@ export function SkinAnalysisFeature() {
 
       if (response.data && response.data.success) {
         setResult(response.data.analysis);
-        toast.success("Skin analysis completed successfully!");
+        toast.success("Skin analysis completed");
+        fetchHistory();
       } else {
         toast.error("Failed to analyze image.");
       }
     } catch (error) {
-      console.error("Skin analysis error:", error);
       const err = error as { response?: { data?: { detail?: string } } };
-      toast.error(err.response?.data?.detail || "An error occurred during skin analysis.");
+      toast.error(
+        err.response?.data?.detail || "An error occurred during skin analysis."
+      );
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex flex-col gap-2">
-        <TypographyH1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Skin Disease Analysis</TypographyH1>
-        <TypographyP className="text-slate-500 dark:text-slate-400">Upload a clear photo of your skin condition for instant AI evaluation.</TypographyP>
+    <div className="max-w-5xl mx-auto space-y-6 pb-10">
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+          Skin Analysis
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          Upload a clear, well-lit photograph of a skin concern for preliminary
+          AI visual screening and care recommendations.
+        </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Image Input</CardTitle>
+      {/* Main Two-Column Screening Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Upload & Preview */}
+        <Card className="lg:col-span-5">
+          <CardHeader className="pb-4 border-b border-slate-100 dark:border-slate-800">
+            <CardTitle>Image Capture</CardTitle>
+            <CardDescription>
+              Select a close-up photo in natural lighting
+            </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="relative aspect-square w-full overflow-hidden rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 flex items-center justify-center dark:border-slate-700 dark:bg-slate-900/50">
+          <CardContent className="pt-5 space-y-4">
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleFile(file);
+              }}
+              className="relative aspect-square w-full overflow-hidden rounded-xl border-2 border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center"
+            >
               {imagePreview ? (
                 <>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={imagePreview} alt="Skin preview" className="object-cover w-full h-full" />
+                  <img
+                    src={imagePreview}
+                    alt="Selected skin image preview"
+                    className="object-cover w-full h-full"
+                  />
                 </>
               ) : (
-                <div className="text-center p-6 space-y-4">
-                  <div className="flex justify-center gap-4">
-                    <div className="h-12 w-12 rounded-full bg-sky-100 flex items-center justify-center dark:bg-sky-900/50">
-                      <Upload className="h-6 w-6 text-sky-600 dark:text-sky-400" />
-                    </div>
-                    <div className="h-12 w-12 rounded-full bg-sky-100 flex items-center justify-center dark:bg-sky-900/50">
-                      <Camera className="h-6 w-6 text-sky-600 dark:text-sky-400" />
-                    </div>
+                <div className="p-6 text-center space-y-3">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400">
+                    <Camera className="h-6 w-6" />
                   </div>
-                  <TypographyP className="text-sm text-slate-500 dark:text-slate-400">Click to upload from gallery or take a picture</TypographyP>
+                  <div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      Upload skin photograph
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Click or drag an image (JPG, PNG, WebP)
+                    </p>
+                  </div>
                 </div>
               )}
+
               <input
+                ref={fileInputRef}
                 type="file"
                 accept="image/*"
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 onChange={handleFileChange}
+                aria-label="Upload skin image"
               />
             </div>
 
-            <Button className="w-full" onClick={analyzeImage} disabled={!imagePreview || isAnalyzing}>
-              {isAnalyzing ? "Analyzing Image..." : "Analyze Condition"}
-            </Button>
+            {selectedFile && (
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+                <span className="truncate max-w-50">
+                  {selectedFile.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Clear
+                </button>
+              </div>
+            )}
+
+            <div className="flex gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                className="flex-1"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isAnalyzing}
+              >
+                <Upload className="h-4 w-4" />
+                {imagePreview ? "Change Photo" : "Choose Photo"}
+              </Button>
+              <Button
+                type="button"
+                className="flex-1"
+                onClick={analyzeImage}
+                disabled={!imagePreview || isAnalyzing}
+              >
+                <ScanLine className="h-4 w-4" />
+                {isAnalyzing ? "Analyzing..." : "Analyze"}
+              </Button>
+            </div>
           </CardContent>
         </Card>
 
-        {result && (
-          <Card className="border-sky-200 shadow-md dark:border-sky-900/50">
-            <CardHeader className="bg-sky-50/50 border-b border-slate-100 pb-4 dark:bg-slate-900/50 dark:border-slate-800">
-              <CardTitle className="text-lg flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-sky-600" />
-                Analysis Complete
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="pt-6 space-y-6">
-              <div>
-                <TypographyP className="text-sm font-medium text-slate-500 mb-1 dark:text-slate-400">Detected Condition</TypographyP>
-                <TypographyH3 className="text-xl font-bold text-slate-900 dark:text-white">{result.condition}</TypographyH3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900/80">
-                  <TypographyP className="text-xs font-medium text-slate-500 mb-1 dark:text-slate-400">Confidence Score</TypographyP>
-                  <TypographyP className="text-lg font-semibold text-slate-900 dark:text-white">{result.confidence}%</TypographyP>
+        {/* Results / Loading / Guidance */}
+        <div className="lg:col-span-7 flex flex-col">
+          {isAnalyzing ? (
+            <Card className="flex-1">
+              <CardHeader className="border-b border-slate-100 dark:border-slate-800">
+                <CardTitle className="flex items-center gap-2">
+                  <span className="h-4 w-4 rounded-full border-2 border-teal-600 border-t-transparent animate-spin" />
+                  Evaluating Visual Features
+                </CardTitle>
+                <CardDescription>
+                  Comparing surface patterns and generating safe guidance...
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-6 space-y-4">
+                <Skeleton className="h-8 w-2/3" />
+                <div className="grid grid-cols-2 gap-4">
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-900/80">
-                  <TypographyP className="text-xs font-medium text-slate-500 mb-1 dark:text-slate-400">Severity Level</TypographyP>
-                  <TypographyP className="text-lg font-semibold text-green-600 dark:text-green-500">{result.severity}</TypographyP>
+                <Skeleton className="h-28 w-full" />
+              </CardContent>
+            </Card>
+          ) : result ? (
+            <Card className="flex-1 flex flex-col">
+              <CardHeader className="pb-4 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                    Screening Results
+                  </CardTitle>
+                  <Badge variant={getSeverityBadgeVariant(result.severity)}>
+                    Severity: {result.severity}
+                  </Badge>
                 </div>
-              </div>
+                <CardDescription>
+                  Preliminary AI visual observation based on your uploaded photo
+                </CardDescription>
+              </CardHeader>
 
-              <div>
-                <TypographyP className="text-sm font-medium text-slate-500 mb-2 dark:text-slate-400">AI Recommendation</TypographyP>
-                <div className="rounded-lg bg-sky-50 p-4 border border-sky-100 dark:bg-sky-900/20 dark:border-sky-900/50">
-                  <TypographyP className="text-sm text-sky-800 leading-relaxed dark:text-sky-300">{result.recommendation}</TypographyP>
+              <CardContent className="pt-5 space-y-5 flex-1 flex flex-col justify-between">
+                <div className="space-y-5">
+                  <div>
+                    <p className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                      Observed Pattern
+                    </p>
+                    <h2 className="mt-1 text-xl font-semibold text-slate-900 dark:text-slate-50">
+                      {result.condition}
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4">
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span>Model Confidence</span>
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                          {formatConfidence(result.confidence)}
+                        </span>
+                      </div>
+                      <div className="mt-2.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
+                          style={{
+                            width: `${normalizeConfidencePercent(
+                              result.confidence
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 flex flex-col justify-center">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Assessed Severity
+                      </span>
+                      <span className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-100">
+                        {result.severity}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">
+                      Clinical Recommendations
+                    </p>
+                    <div className="rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20 p-4 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+                      {result.recommendation}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </CardContent>
-          </Card>
-        )}
 
-        {!result && !isAnalyzing && (
-          <div className="flex flex-col items-center justify-center p-8 text-center border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50 dark:border-slate-800 dark:bg-slate-900/30">
-            <Info className="h-8 w-8 text-slate-400 mb-3" />
-            <TypographyH3 className="text-base font-medium text-slate-900 dark:text-white">Awaiting Assessment</TypographyH3>
-            <TypographyP className="text-sm text-slate-500 mt-2 max-w-sm dark:text-slate-400">
-              Upload an image to receive instant AI evaluation and recommendations for your skin condition.
-            </TypographyP>
-          </div>
-        )}
-      </div>
-
-      <div className="rounded-lg bg-amber-50 p-4 border border-amber-200 dark:bg-amber-950/30 dark:border-amber-900/50">
-        <div className="flex gap-3">
-          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 dark:text-amber-500" />
-          <TypographyP className="text-sm text-amber-800 dark:text-amber-200/80">
-            <strong>Disclaimer:</strong> This AI tool provides informational insights and is not a substitute for professional medical advice, diagnosis, or treatment. Always consult a healthcare provider for definitive diagnoses.
-          </TypographyP>
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2.5">
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/appointments">
+                      <Calendar className="h-3.5 w-3.5" />
+                      Book Dermatologist
+                    </Link>
+                  </Button>
+                  <Button variant="ghost" size="sm" asChild>
+                    <Link href="/chat">
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      Discuss with AI Assistant
+                    </Link>
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="flex-1 flex flex-col justify-center">
+              <CardContent className="p-8 text-center space-y-4">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-slate-500">
+                  <Info className="h-5 w-5" />
+                </div>
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Awaiting Image Upload
+                  </h2>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Select a clear image and click Analyze to view preliminary
+                    findings, confidence metrics, and next-step recommendations.
+                  </p>
+                </div>
+                <div className="pt-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-lg mx-auto text-left">
+                  {[
+                    "Use bright, even natural light",
+                    "Keep the affected area in sharp focus",
+                    "Avoid heavy shadows or filters",
+                  ].map((tip) => (
+                    <div
+                      key={tip}
+                      className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 text-xs text-slate-600 dark:text-slate-400"
+                    >
+                      {tip}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
+
+      {/* Medical Disclaimer */}
+      <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3 flex items-start gap-3">
+        <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+        <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200/90 leading-relaxed">
+          <strong>Medical Disclaimer:</strong> Skin analysis provides
+          informational screening insights only and is not a substitute for an
+          in-person dermatological evaluation or clinical diagnosis.
+        </p>
+      </div>
+
+      {/* Previous Analysis History */}
+      <Card>
+        <CardHeader className="pb-4 border-b border-slate-100 dark:border-slate-800">
+          <CardTitle>Previous Skin Assessments</CardTitle>
+          <CardDescription>
+            Historical screening records saved to your account
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-4">
+          {isLoadingHistory ? (
+            <div className="space-y-3">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
+          ) : history.length === 0 ? (
+            <EmptyState
+              icon={ScanLine}
+              title="No previous skin assessments"
+              description="Completed skin evaluations will be listed here for longitudinal reference."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {history.map((item, idx) => {
+                const parsed: SkinAnalysisResult =
+                  typeof item.analysis === "string"
+                    ? {
+                        condition: "Recorded Observation",
+                        confidence: 0,
+                        severity: "Medium",
+                        recommendation: item.analysis,
+                      }
+                    : item.analysis;
+
+                return (
+                  <div
+                    key={item._id || idx}
+                    className="py-4 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {parsed.condition}
+                        </p>
+                        <Badge variant={getSeverityBadgeVariant(parsed.severity)}>
+                          {parsed.severity}
+                        </Badge>
+                        {parsed.confidence > 0 && (
+                          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatConfidence(parsed.confidence)} confidence
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {parsed.recommendation}
+                      </p>
+                    </div>
+                    {item.created_at && (
+                      <span className="text-xs text-slate-400 shrink-0 inline-flex items-center gap-1 tabular-nums">
+                        <Clock className="h-3 w-3" />
+                        {formatClinicalDate(item.created_at)}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

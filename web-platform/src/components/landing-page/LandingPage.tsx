@@ -2,199 +2,308 @@
 
 import React from "react";
 import Link from "next/link";
-import { MessageSquarePlus, ScanLine, FileText, Clock } from "lucide-react";
-import { motion, useScroll, useTransform } from "motion/react";
-import { TypographyH1, TypographyH2, TypographyH3, TypographyP } from "@/components/ui/typography";
+import {
+  Activity,
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  FileText,
+  Lock,
+  MessageSquare,
+  ScanLine,
+  ShieldCheck,
+} from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 
+const capabilities = [
+  {
+    name: "AI Medical Assistant",
+    description:
+      "Ask symptom questions, explore medical terminology in plain language, and attach your reports for grounded context.",
+    icon: MessageSquare,
+    href: "/chat",
+  },
+  {
+    name: "Smart Report Analysis",
+    description:
+      "Upload PDF lab panels or diagnostic scans to extract key findings, highlight flagged markers, and export clean PDFs.",
+    icon: FileText,
+    href: "/reports",
+  },
+  {
+    name: "Skin Condition Screening",
+    description:
+      "Upload a photo of a skin concern to receive preliminary visual observations, severity cues, and follow-up guidance.",
+    icon: ScanLine,
+    href: "/skin-analysis",
+  },
+  {
+    name: "Doctor Consultations",
+    description:
+      "Browse specialists, filter by consultation language, and schedule online video appointments in seconds.",
+    icon: Calendar,
+    href: "/appointments",
+  },
+];
+
+const trustPoints = [
+  {
+    title: "Built-in Emergency Triage",
+    description:
+      "Automatically detects critical symptom language and prioritizes immediate medical escalation.",
+    icon: ShieldCheck,
+  },
+  {
+    title: "Multilingual Guidance",
+    description:
+      "Supports English, Hindi, Telugu, and Tamil across voice input and AI responses.",
+    icon: Activity,
+  },
+  {
+    title: "Private Patient Workspace",
+    description:
+      "Your medical documents, assessments, and appointments stay organized under JWT-authenticated access.",
+    icon: Lock,
+  },
+];
 
 export function LandingPage() {
-  const videoRef = React.useRef<HTMLVideoElement>(null);
-
-  React.useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    let isReversing = false;
-    let animationFrameId: number;
-    let lastTime = performance.now();
-
-    const loop = (time: number) => {
-      const delta = (time - lastTime) / 1000;
-      lastTime = time;
-
-      if (video.duration) {
-        if (!isReversing && video.currentTime >= video.duration - 0.05) {
-          isReversing = true;
-          video.pause();
-        } else if (isReversing && video.currentTime <= 0.05) {
-          isReversing = false;
-          video.play().catch(() => { });
-        }
-
-        if (isReversing) {
-          video.currentTime = Math.max(0, video.currentTime - delta);
-        }
-      }
-
-      animationFrameId = requestAnimationFrame(loop);
-    };
-
-    animationFrameId = requestAnimationFrame(loop);
-
-    return () => cancelAnimationFrame(animationFrameId);
-  }, []);
-
-  const { scrollY } = useScroll();
-  const heroOpacity = useTransform(scrollY, [0, 400], [1, 0]);
-  const heroY = useTransform(scrollY, [0, 400], [0, 150]);
-  const videoY = useTransform(scrollY, [0, 800], [0, 250]);
-  const videoScale = useTransform(scrollY, [0, 800], [1, 1.15]);
-  const videoOpacity = useTransform(scrollY, [0, 500], [1, 0.4]);
-
-  const features = [
-    {
-      name: "AI Health Assistant",
-      description: "Get instant answers to your medical queries with our advanced AI conversational agent.",
-      icon: MessageSquarePlus,
-    },
-    {
-      name: "Smart Report Analysis",
-      description: "Upload your lab results and get them simplified into actionable insights.",
-      icon: FileText,
-    },
-    {
-      name: "Skin Disease Detection",
-      description: "Analyze skin conditions instantly with our AI-powered visual recognition system.",
-      icon: ScanLine,
-    },
-    {
-      name: "Seamless Appointments",
-      description: "Schedule, manage, and receive reminders for your doctor appointments all in one place.",
-      icon: Clock,
-    },
-  ];
+  const { isAuthenticated } = useAuth();
 
   return (
-    <div className="bg-[#f0f0ee] min-h-dvh">
+    <div className="w-full">
       {/* Hero Section */}
-      <div className="relative min-h-dvh overflow-hidden bg-[#f0f0ee]">
-        {/* Background Video */}
-        <motion.video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ y: videoY, scale: videoScale, opacity: videoOpacity }}
-        >
-          <source
-            src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260508_215831_c6a8989c-d716-4d8d-8745-e972a2eec711.mp4"
-            type="video/mp4"
-          />
-        </motion.video>
+      <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0f172a]">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+            <div className="lg:col-span-7 space-y-6">
+              <Badge variant="teal">Patient-First Clinical Intelligence</Badge>
 
-        {/* Foreground Content */}
-        <div className="relative z-10 flex flex-col min-h-dvh">
-          {/* Navbar */}
-          <nav className="flex items-center justify-end pt-4 sm:pt-6 px-4 sm:px-8 z-50 w-full">
-            <div
-              className="flex items-center gap-3 sm:gap-4 rounded-full px-2 py-2 pr-2 pl-4"
-              style={{ backgroundColor: "#EDEDED" }}
-            >
-              <Link
-                href="/login"
-                className="text-[12px] sm:text-[13px] font-medium text-gray-700 hover:text-gray-900 transition-colors duration-200"
-              >
-                Log in
-              </Link>
-              <Link
-                href="/register"
-                className="text-[12px] sm:text-[13px] font-medium bg-white text-gray-900 px-4 py-1.5 sm:py-2 rounded-full shadow-sm hover:shadow transition-all border border-gray-100"
-              >
-                Sign up
-              </Link>
-            </div>
-          </nav>
+              <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight text-[#0f172a] dark:text-slate-50 leading-[1.12]">
+                Understand your health records and prepare for every visit.
+              </h1>
 
-          {/* Hero Content */}
-          <div className="flex-1 flex items-center px-6 sm:px-12 md:px-20 lg:px-28">
-            <motion.div
-              className="max-w-lg lg:max-w-xl xl:max-w-2xl"
-              style={{ opacity: heroOpacity, y: heroY }}
-            >
-              <a href="#features" className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold uppercase tracking-wider text-blue-500 hover:text-blue-600 transition-colors mb-4 sm:mb-6 group">
-                The Future of Medicine
-                <span className="inline-block transition-transform duration-200 group-hover:translate-x-1">→</span>
-              </a>
+              <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                MediCare AI brings together medical report explanations, a
+                safety-aware AI assistant, preliminary skin screening, and
+                online specialist appointments in one calm, transparent workspace.
+              </p>
 
-              <TypographyH1 className="text-2xl sm:text-3xl lg:text-4xl xl:text-5xl leading-tight font-medium text-gray-900 tracking-tight mb-5 sm:mb-6">
-                Bridging the gap between AI and human health with{" "}
-                <span className="text-blue-600 text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-bold uppercase block mt-2">
-                  MediCare AI.
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                {isAuthenticated ? (
+                  <Button asChild size="lg" variant="primary">
+                    <Link href="/dashboard">
+                      Open Health Dashboard
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
+                ) : (
+                  <>
+                    <Button asChild size="lg" variant="primary">
+                      <Link href="/register">
+                        Create free account
+                        <ArrowRight className="h-4 w-4" />
+                      </Link>
+                    </Button>
+                    <Button asChild size="lg" variant="outline">
+                      <Link href="/login">Sign in</Link>
+                    </Button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-teal-600" />
+                  PDF &amp; image OCR report parsing
                 </span>
-              </TypographyH1>
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-teal-600" />
+                  Multilingual AI assistant
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-teal-600" />
+                  Transparent medical disclaimers
+                </span>
+              </div>
+            </div>
 
-              <TypographyP className="text-lg sm:text-xl lg:text-2xl text-gray-600 font-normal mb-8 sm:mb-10 max-w-lg">
-                Your intelligent companion for a healthier tomorrow.
-              </TypographyP>
+            {/* Structured Product Preview Panel */}
+            <div className="lg:col-span-5">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#f8fafc] dark:bg-[#090e17] p-5 shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-slate-800">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Workspace Overview
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Patient Care Summary
+                    </p>
+                  </div>
+                  <Badge variant="success">Active</Badge>
+                </div>
 
-              <Link
-                href="/register"
-                className="inline-flex items-center gap-2 text-base font-medium text-white bg-blue-600 rounded-full px-8 py-3.5 hover:bg-blue-700 hover:shadow-lg hover:shadow-blue-500/30 transition-all duration-300 group"
-              >
-                Let&apos;s get started
-                <span className="inline-block transition-transform duration-200 group-hover:translate-x-1">→</span>
-              </Link>
-            </motion.div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <FileText className="h-3.5 w-3.5 text-teal-600" />
+                      Lab Report Breakdown
+                    </span>
+                    <Badge variant="teal">AI Structured</Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 p-2.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Normal Markers
+                      </p>
+                      <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 mt-0.5">
+                        Highlighted clearly
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 p-2.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Flagged Values
+                      </p>
+                      <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mt-0.5">
+                        Plain explanations
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400">
+                      <MessageSquare className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        AI Medical Assistant
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Context-aware answers grounded in your reports
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="h-4 w-4 text-slate-400 shrink-0" />
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      <Calendar className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Specialist Consultations
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Online appointments in your preferred language
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="h-4 w-4 text-slate-400 shrink-0" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Feature section */}
-      <div id="features" className="relative z-20 bg-[#f0f0ee] px-5 sm:px-8 py-24 sm:py-32 rounded-t-[32px] sm:rounded-t-[40px] mt-[-32px] sm:mt-[-40px]">
-        <motion.div
-          initial={{ opacity: 0, y: 40 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, margin: "-100px" }}
-          transition={{ duration: 0.7, ease: "easeOut" }}
-          className="mx-auto max-w-4xl lg:text-center"
-        >
-          <span className="inline-block py-2 px-5 rounded-full bg-linear-to-r from-blue-600 to-indigo-600 text-white text-[13px] font-semibold tracking-wide mb-6 shadow-md shadow-blue-500/20">
-            Intelligent Care
-          </span>
-          <TypographyH2 className="text-3xl sm:text-4xl md:text-5xl leading-[1.15] font-bold tracking-tight text-gray-900 mb-6">
-            Everything you need to <br className="hidden sm:block" />
-            <span className="text-transparent bg-clip-text bg-linear-to-r from-blue-600 to-indigo-600">manage your health.</span>
-          </TypographyH2>
-          <TypographyP className="text-base sm:text-lg leading-relaxed text-gray-600 max-w-2xl mx-auto">
-            Leveraging cutting-edge technology and computer vision to empower you with health literacy and proactive care management.
-          </TypographyP>
-        </motion.div>
+      {/* Capabilities Section */}
+      <section
+        id="features"
+        className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-16 sm:py-24"
+      >
+        <div className="max-w-2xl mb-12">
+          <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+            Platform Capabilities
+          </p>
+          <h2 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            Essential tools for everyday health clarity
+          </h2>
+          <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+            Designed around real patient workflows — from decoding complex blood
+            work to preparing informed questions for your doctor.
+          </p>
+        </div>
 
-        <div className="mx-auto mt-16 sm:mt-24 max-w-6xl">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8">
-            {features.map((feature, index) => (
-              <motion.div
-                key={feature.name}
-                initial={{ opacity: 0, y: 30 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, margin: "-50px" }}
-                transition={{ duration: 0.5, delay: index * 0.1, ease: "easeOut" }}
-                className="group relative overflow-hidden bg-white/70 backdrop-blur-xl border border-white p-8 sm:p-10 rounded-[32px] transition-all duration-500 hover:bg-white hover:shadow-2xl hover:shadow-blue-900/5 hover:-translate-y-2"
-              >
-                <div className="mb-8 relative inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-linear-to-br from-blue-50 to-indigo-50 text-blue-600 transition-all duration-500 group-hover:scale-110 group-hover:from-blue-600 group-hover:to-indigo-600 group-hover:text-white group-hover:shadow-lg group-hover:shadow-blue-500/30">
-                  <div className="absolute inset-0 rounded-2xl bg-blue-600/20 blur-xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-                  <feature.icon className="h-7 w-7 relative z-10" strokeWidth={1.5} />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {capabilities.map((item) => (
+            <Link
+              key={item.name}
+              href={isAuthenticated ? item.href : "/register"}
+              className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 transition-all duration-150 hover:border-teal-400 dark:hover:border-teal-700 hover:shadow-xs flex flex-col justify-between gap-5"
+            >
+              <div className="space-y-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-teal-200/70 dark:border-teal-800/60 bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400">
+                  <item.icon className="h-5 w-5" />
                 </div>
-                <TypographyH3 className="text-xl sm:text-2xl font-bold text-gray-900 mb-3">{feature.name}</TypographyH3>
-                <TypographyP className="text-base leading-relaxed text-gray-500">
-                  {feature.description}
-                </TypographyP>
-              </motion.div>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {item.name}
+                </h3>
+                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                  {item.description}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400">
+                Explore {item.name}
+                <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      {/* Clinical Trust Strip */}
+      <section className="border-y border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0f172a]">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-14">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+            {trustPoints.map((point) => (
+              <div key={point.title} className="space-y-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+                  <point.icon className="h-4 w-4" />
+                </div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {point.title}
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {point.description}
+                </p>
+              </div>
             ))}
           </div>
         </div>
-      </div>
+      </section>
+
+      {/* Bottom CTA */}
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-16">
+        <div className="rounded-2xl bg-[#0f172a] text-white p-8 sm:p-12 flex flex-col md:flex-row md:items-center justify-between gap-6 border border-slate-800">
+          <div className="max-w-xl space-y-2">
+            <h2 className="text-2xl font-semibold tracking-tight">
+              Take control of your health records today
+            </h2>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Sign up in seconds to upload your first report, inspect health
+              insights, or start a conversation with MediCare AI.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 shrink-0">
+            <Button
+              asChild
+              size="lg"
+              className="bg-teal-600 hover:bg-teal-500 text-white"
+            >
+              <Link href={isAuthenticated ? "/dashboard" : "/register"}>
+                {isAuthenticated ? "Open Dashboard" : "Get started free"}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

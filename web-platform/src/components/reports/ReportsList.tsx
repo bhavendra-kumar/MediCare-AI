@@ -1,20 +1,42 @@
 "use client";
 
 import React, { useState, useCallback, useRef, useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  Upload, FileText, Search, CheckCircle, X, AlertTriangle,
-  ChevronDown, ChevronUp, FileSearch, Clock, Sparkles,
-  Activity, ShieldCheck, AlertCircle, TrendingUp, ExternalLink,
-  Stethoscope, Brain, ListChecks, Info, Trash2
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  ExternalLink,
+  FileSearch,
+  FileText,
+  Info,
+  MessageSquare,
+  Search,
+  Trash2,
+  Upload,
+  X,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { TypographyH1, TypographyH3, TypographyP, TypographySmall } from "@/components/ui/typography";
 import { toast } from "sonner";
 import api from "@/services/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import {
+  AnalysisContent,
+  IndicatorList,
+} from "@/components/reports/AnalysisContent";
+import {
+  extractIndicatorsFromAnalysis,
+  formatClinicalDate,
+  stripMarkdownPreview,
+} from "@/lib/clinical";
 
-/* ─── Types ─────────────────────────────────────── */
-interface Report {
+export interface ReportRecord {
   filename: string;
   file_url: string;
   analysis: string;
@@ -23,415 +45,254 @@ interface Report {
 
 type ScanPhase = "idle" | "scanning" | "done";
 
-/* ─── Markdown → Structured renderer ─────────────── */
-interface ParsedSection {
-  type: "heading" | "paragraph" | "bullets" | "numbered";
-  level?: number;
-  text?: string;
-  items?: string[];
-}
-
-function parseMarkdown(text: string): ParsedSection[] {
-  const lines = text.split("\n");
-  const sections: ParsedSection[] = [];
-  let bulletBuffer: string[] = [];
-  let numberedBuffer: string[] = [];
-
-  const flushBullets = () => {
-    if (bulletBuffer.length > 0) {
-      sections.push({ type: "bullets", items: [...bulletBuffer] });
-      bulletBuffer = [];
-    }
-  };
-  const flushNumbered = () => {
-    if (numberedBuffer.length > 0) {
-      sections.push({ type: "numbered", items: [...numberedBuffer] });
-      numberedBuffer = [];
-    }
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) { flushBullets(); flushNumbered(); continue; }
-
-    const headingMatch = line.match(/^(#{1,4})\s+(.+)/);
-    if (headingMatch) {
-      flushBullets(); flushNumbered();
-      sections.push({ type: "heading", level: headingMatch[1].length, text: headingMatch[2] });
-      continue;
-    }
-    const bulletMatch = line.match(/^[*\-]\s+(.+)/);
-    if (bulletMatch) { flushNumbered(); bulletBuffer.push(bulletMatch[1]); continue; }
-    const numberedMatch = line.match(/^\d+\.\s+(.+)/);
-    if (numberedMatch) { flushBullets(); numberedBuffer.push(numberedMatch[1]); continue; }
-
-    flushBullets(); flushNumbered();
-    sections.push({ type: "paragraph", text: line });
-  }
-  flushBullets(); flushNumbered();
-  return sections.filter(Boolean);
-}
-
-function renderInline(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) => {
-    const boldMatch = part.match(/^\*\*([^*]+)\*\*$/);
-    if (boldMatch) return <strong key={i} className="font-semibold text-slate-900 dark:text-white">{boldMatch[1]}</strong>;
-    return <span key={i}>{part}</span>;
-  });
-}
-
-function getSectionMeta(heading: string) {
-  const h = heading.toLowerCase();
-  if (h.includes("summary") || h.includes("overview"))
-    return { icon: <Brain className="h-4 w-4" />, accent: "text-blue-700 dark:text-blue-400", bg: "bg-blue-50 dark:bg-blue-950/30", border: "border-blue-200 dark:border-blue-800/50", dot: "bg-blue-500" };
-  if (h.includes("finding") || h.includes("anomal") || h.includes("concern") || h.includes("abnormal"))
-    return { icon: <AlertCircle className="h-4 w-4" />, accent: "text-amber-700 dark:text-amber-400", bg: "bg-amber-50 dark:bg-amber-950/30", border: "border-amber-200 dark:border-amber-800/50", dot: "bg-amber-500" };
-  if (h.includes("recommend") || h.includes("action") || h.includes("next"))
-    return { icon: <TrendingUp className="h-4 w-4" />, accent: "text-emerald-700 dark:text-emerald-400", bg: "bg-emerald-50 dark:bg-emerald-950/30", border: "border-emerald-200 dark:border-emerald-800/50", dot: "bg-emerald-500" };
-  if (h.includes("normal") || h.includes("healthy") || h.includes("good"))
-    return { icon: <ShieldCheck className="h-4 w-4" />, accent: "text-green-700 dark:text-green-400", bg: "bg-green-50 dark:bg-green-950/30", border: "border-green-200 dark:border-green-800/50", dot: "bg-green-500" };
-  if (h.includes("metric") || h.includes("vital") || h.includes("value") || h.includes("reading"))
-    return { icon: <Activity className="h-4 w-4" />, accent: "text-purple-700 dark:text-purple-400", bg: "bg-purple-50 dark:bg-purple-950/30", border: "border-purple-200 dark:border-purple-800/50", dot: "bg-purple-500" };
-  if (h.includes("diagnos") || h.includes("impression"))
-    return { icon: <Stethoscope className="h-4 w-4" />, accent: "text-rose-700 dark:text-rose-400", bg: "bg-rose-50 dark:bg-rose-950/30", border: "border-rose-200 dark:border-rose-800/50", dot: "bg-rose-500" };
-  return { icon: <ListChecks className="h-4 w-4" />, accent: "text-slate-700 dark:text-slate-300", bg: "bg-slate-50 dark:bg-slate-900/50", border: "border-slate-200 dark:border-slate-700", dot: "bg-slate-400" };
-}
-
-function AnalysisRenderer({ text }: { text: string }) {
-  const sections = parseMarkdown(text);
-  let currentMeta = getSectionMeta("");
-  const output: React.ReactNode[] = [];
-  let blockBuffer: ParsedSection[] = [];
-
-  const flushBlock = (idx: number) => {
-    if (blockBuffer.length === 0) return;
-    const meta = currentMeta;
-    output.push(
-      <div key={`block-${idx}`} className={`rounded-xl border p-4 space-y-3 ${meta.bg} ${meta.border}`}>
-        {blockBuffer.map((s, si) => {
-          if (s.type === "paragraph")
-            return <p key={si} className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{renderInline(s.text ?? "")}</p>;
-          if (s.type === "bullets")
-            return (
-              <ul key={si} className="space-y-1.5">
-                {s.items!.map((item, ii) => (
-                  <li key={ii} className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300">
-                    <span className={`mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 ${meta.dot}`} />
-                    <span>{renderInline(item)}</span>
-                  </li>
-                ))}
-              </ul>
-            );
-          if (s.type === "numbered")
-            return (
-              <ol key={si} className="space-y-2">
-                {s.items!.map((item, ii) => (
-                  <li key={ii} className="flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
-                    <span className={`shrink-0 flex items-center justify-center h-5 w-5 rounded-full text-[11px] font-bold ${meta.accent} bg-white/60 dark:bg-slate-900/60 border ${meta.border}`}>{ii + 1}</span>
-                    <span>{renderInline(item)}</span>
-                  </li>
-                ))}
-              </ol>
-            );
-          return null;
-        })}
-      </div>
-    );
-    blockBuffer = [];
-  };
-
-  sections.forEach((section, idx) => {
-    if (section.type === "heading") {
-      flushBlock(idx);
-      currentMeta = getSectionMeta(section.text ?? "");
-      output.push(
-        <div key={`h-${idx}`} className={`flex items-center gap-2 pt-2 ${currentMeta.accent}`}>
-          {currentMeta.icon}
-          <span className={`text-xs font-bold uppercase tracking-widest ${currentMeta.accent}`}>{section.text}</span>
-        </div>
-      );
-    } else {
-      blockBuffer.push(section);
-      if (idx === sections.length - 1) flushBlock(idx);
-    }
-  });
-  flushBlock(sections.length);
-
-  if (output.length === 0)
-    return (
-      <div className="bg-slate-50 dark:bg-slate-900 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
-        <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">{text}</p>
-      </div>
-    );
-
-  return <div className="space-y-3">{output}</div>;
-}
-
-/* ─── Scan + Results Overlay ─────────────────────── */
-function ScanOverlay({
+function ScanModal({
   filename,
   phase,
   analysis,
   fileUrl,
   onClose,
+  onOpenDetails,
 }: {
   filename: string;
   phase: ScanPhase;
   analysis: string;
   fileUrl: string;
   onClose: () => void;
+  onOpenDetails: () => void;
 }) {
   const isScanning = phase === "scanning";
+  const indicators = !isScanning
+    ? extractIndicatorsFromAnalysis(analysis)
+    : [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+    >
       <div
-        className={`bg-white rounded-3xl shadow-2xl flex flex-col items-center w-full transition-all duration-300 ${
-          isScanning ? "max-w-sm p-10 gap-6" : "max-w-2xl p-0 gap-0"
+        className={`w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden transition-all ${
+          isScanning ? "max-w-md p-8" : "max-w-3xl"
         }`}
       >
-        {/* ── SCANNING STATE ── */}
-        {isScanning && (
-          <>
-            {/* Animated document */}
-            <div className="relative w-32 h-40 shrink-0">
-              <div className="absolute inset-0 bg-slate-50 rounded-xl border-2 border-slate-200 shadow-inner overflow-hidden">
-                <div className="p-4 pt-6 space-y-2">
-                  {[...Array(6)].map((_, i) => (
-                    <div
-                      key={i}
-                      className={`h-1.5 rounded-full bg-slate-200 ${
-                        i % 3 === 0 ? "w-full" : i % 3 === 1 ? "w-4/5" : "w-3/5"
-                      }`}
-                    />
-                  ))}
-                </div>
-                {/* Scanning beam */}
-                <div
-                  className="absolute inset-x-0 h-1 bg-linear-to-r from-transparent via-blue-500 to-transparent opacity-90 shadow-[0_0_12px_4px_rgba(59,130,246,0.6)]"
-                  style={{ animation: "scanBeam 1.5s ease-in-out infinite" }}
-                />
+        {isScanning ? (
+          <div className="flex flex-col items-center text-center space-y-5">
+            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-100 dark:border-teal-900">
+              <FileSearch className="h-7 w-7 animate-pulse" />
+            </div>
+
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Analyzing Medical Report
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 truncate max-w-xs">
+                {filename}
+              </p>
+            </div>
+
+            <div className="w-full space-y-2.5 text-left rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4">
+              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                Uploading document securely
               </div>
-              <div
-                className="absolute top-0 right-0 w-6 h-6 bg-slate-200 rounded-bl-xl"
-                style={{ clipPath: "polygon(100% 0, 0 0, 100% 100%)" }}
-              />
-              <div className="absolute -bottom-3 -right-3 bg-blue-600 rounded-full p-2 shadow-lg shadow-blue-500/40">
-                <FileSearch className="w-5 h-5 text-white" />
+              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                Extracting clinical text via OCR
+              </div>
+              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-900 dark:text-slate-100">
+                <span className="h-4 w-4 rounded-full border-2 border-teal-600 border-t-transparent animate-spin shrink-0" />
+                Structuring findings &amp; plain-language summary...
               </div>
             </div>
-
-            <div className="text-center">
-              <h3 className="text-lg font-bold text-slate-900 mb-1">Analyzing Report</h3>
-              <p className="text-sm text-slate-500 font-medium truncate max-w-[220px]">{filename}</p>
-            </div>
-
-            <div className="w-full space-y-2.5 text-sm">
-              {[
-                { label: "Uploading document", done: true },
-                { label: "Extracting text & data", done: true },
-                { label: "Running AI analysis", done: false },
-              ].map(({ label, done }) => (
-                <div key={label} className="flex items-center gap-3">
-                  {done ? (
-                    <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <div className="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin shrink-0" />
-                  )}
-                  <span className={done ? "text-slate-500 line-through" : "text-slate-800 font-medium"}>
-                    {label}
-                  </span>
+          </div>
+        ) : (
+          <div className="flex flex-col max-h-[85dvh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Badge variant="success">Analysis Complete</Badge>
+                  <span className="text-xs text-slate-400">Saved to Records</span>
                 </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* ── RESULTS STATE ── */}
-        {!isScanning && (
-          <>
-            {/* Header bar */}
-            <div className="w-full flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-linear-to-r from-blue-600 to-indigo-600 rounded-t-3xl">
-              <div className="flex items-center gap-3">
-                <div className="bg-white/20 rounded-xl p-2">
-                  <Sparkles className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-white">AI Analysis Complete</h2>
-                  <p className="text-xs text-blue-100 truncate max-w-[260px]">{filename}</p>
-                </div>
+                <h2 className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {filename}
+                </h2>
               </div>
-              <button
-                onClick={onClose}
-                className="text-white/70 hover:text-white rounded-full p-1.5 hover:bg-white/10 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* All steps done */}
-            <div className="w-full px-6 py-3 flex items-center gap-6 bg-emerald-50/50 dark:bg-emerald-950/20 border-b border-emerald-100 dark:border-emerald-900/40">
-              {[
-                "Uploading document",
-                "Extracting text & data",
-                "Running AI analysis",
-              ].map((label) => (
-                <div key={label} className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-medium">
-                  <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />
-                  {label}
-                </div>
-              ))}
-            </div>
-
-            {/* Analysis content — structured */}
-            <div className="w-full px-6 py-5 overflow-y-auto max-h-[60vh]">
-              {/* Disclaimer pill */}
-              <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50">
-                <Info className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                  AI-generated summary — not a substitute for professional medical advice.
-                </p>
-              </div>
-              <AnalysisRenderer text={analysis || "No analysis returned."} />
-              {fileUrl && (
-                <a
-                  href={fileUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 mt-4 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-500 transition-colors"
-                >
-                  <ExternalLink className="h-3 w-3" /> View original file
-                </a>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="w-full px-6 py-4 border-t border-slate-100 dark:border-slate-800 flex justify-end rounded-b-3xl bg-white dark:bg-slate-950">
               <Button
+                variant="ghost"
+                size="icon"
                 onClick={onClose}
-                className="bg-linear-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl px-6"
+                aria-label="Close modal"
               >
-                Done
+                <X className="h-4 w-4" />
               </Button>
             </div>
-          </>
-        )}
 
-        <style>{`
-          @keyframes scanBeam {
-            0% { top: 0%; }
-            50% { top: 85%; }
-            100% { top: 0%; }
-          }
-        `}</style>
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+                <Info className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  AI-generated clinical explanation for informational support.
+                  Review results with your healthcare provider.
+                </span>
+              </div>
+
+              {indicators.length > 0 && (
+                <IndicatorList indicators={indicators} />
+              )}
+
+              <AnalysisContent text={analysis} />
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {fileUrl && (
+                  <a
+                    href={fileUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    View original file
+                  </a>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Button variant="outline" size="sm" onClick={onOpenDetails}>
+                  Open full page
+                </Button>
+                <Button size="sm" onClick={onClose}>
+                  Done
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-/* ─── Report card component ──────────────────────── */
-function ReportCard({ report, onDelete }: { report: Report; onDelete: (filename: string) => void }) {
+function ReportRow({
+  report,
+  onDelete,
+}: {
+  report: ReportRecord;
+  onDelete: (filename: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
-
-  const date = new Date(report.created_at);
-  const formattedDate = isNaN(date.getTime())
-    ? report.created_at
-    : date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-
-  // Strip markdown symbols from the preview line
-  const firstLine = report.analysis
-    ?.split("\n")
-    .find((l) => l.trim().length > 10) ?? "View full analysis below.";
-  const cleanPreview = firstLine
-    .replace(/^[#*>\-]+\s*/g, "")
-    .replace(/\*\*/g, "")
-    .trim();
+  const indicators = extractIndicatorsFromAnalysis(report.analysis);
+  const flaggedCount = indicators.filter((i) => i.status === "abnormal").length;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:shadow-md transition-all duration-200">
+    <Card className="overflow-hidden transition-colors hover:border-slate-300 dark:hover:border-slate-700">
       <div
-        className="flex items-center justify-between p-5 cursor-pointer gap-4"
+        className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer"
         onClick={() => setExpanded((v) => !v)}
       >
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="h-11 w-11 rounded-xl bg-blue-50 dark:bg-blue-950/40 flex items-center justify-center shrink-0">
-            <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-teal-700 dark:text-teal-400">
+            <FileText className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{report.filename}</p>
-            <div className="flex items-center gap-2 mt-0.5">
-              <Clock className="h-3 w-3 text-slate-400" />
-              <TypographySmall className="text-xs text-slate-400">{formattedDate}</TypographySmall>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {report.filename}
+              </h3>
+              <Badge variant="success">Analyzed</Badge>
+              {flaggedCount > 0 && (
+                <Badge variant="warning">
+                  {flaggedCount} Flagged {flaggedCount === 1 ? "Item" : "Items"}
+                </Badge>
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-2 text-xs text-slate-400 tabular-nums">
+              <Clock className="h-3 w-3" />
+              <span>{formatClinicalDate(report.created_at)}</span>
             </div>
             {!expanded && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-1 max-w-[380px]">{cleanPreview}</p>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 line-clamp-1">
+                {stripMarkdownPreview(report.analysis)}
+              </p>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 ring-1 ring-emerald-200 dark:ring-emerald-800/50">
-            <CheckCircle className="h-3 w-3" /> Analyzed
-          </span>
+
+        <div
+          className="flex items-center gap-2 shrink-0 pl-13 sm:pl-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/reports/${encodeURIComponent(report.filename)}`}>
+              Full Report
+            </Link>
+          </Button>
+          <Button variant="ghost" size="sm" asChild>
+            <Link href={`/chat?report=${encodeURIComponent(report.filename)}`}>
+              <MessageSquare className="h-3.5 w-3.5" />
+              Ask AI
+            </Link>
+          </Button>
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(report.filename);
-            }}
-            className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-full transition-colors"
+            type="button"
+            onClick={() => onDelete(report.filename)}
+            className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
             title="Delete report"
+            aria-label={`Delete ${report.filename}`}
           >
             <Trash2 className="h-4 w-4" />
           </button>
-          {expanded ? (
-            <ChevronUp className="h-4 w-4 text-slate-400" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-slate-400" />
-          )}
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label={expanded ? "Collapse summary" : "Expand summary"}
+          >
+            {expanded ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </button>
         </div>
       </div>
 
       {expanded && (
-        <div className="border-t border-slate-100 dark:border-slate-800 px-5 pb-5 pt-4">
-          {/* Section label */}
-          <div className="flex items-center gap-2 mb-4">
-            <div className="h-5 w-5 rounded-full bg-blue-600 flex items-center justify-center">
-              <Brain className="h-3 w-3 text-white" />
+        <div className="border-t border-slate-100 dark:border-slate-800 px-5 py-5 bg-slate-50/40 dark:bg-slate-950/30 space-y-4">
+          {indicators.length > 0 && <IndicatorList indicators={indicators} />}
+
+          <AnalysisContent text={report.analysis} />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+            <div className="flex items-center gap-4">
+              {report.file_url && (
+                <a
+                  href={report.file_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  View original document
+                </a>
+              )}
             </div>
-            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-              AI Analysis Summary
-            </span>
+            <Button size="sm" variant="outline" asChild>
+              <Link href={`/reports/${encodeURIComponent(report.filename)}`}>
+                Open printable view &amp; PDF export
+              </Link>
+            </Button>
           </div>
-          {/* Disclaimer */}
-          <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50">
-            <Info className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-              AI-generated summary — not a substitute for professional medical advice.
-            </p>
-          </div>
-          {/* Rendered analysis */}
-          <div className="max-h-96 overflow-y-auto pr-1">
-            <AnalysisRenderer text={report.analysis} />
-          </div>
-          {report.file_url && (
-            <a
-              href={report.file_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 mt-4 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-500 transition-colors"
-            >
-              <ExternalLink className="h-3 w-3" /> View original file
-            </a>
-          )}
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
-/* ─── Main ReportsList component ─────────────────── */
 export function ReportsList() {
-  const [reports, setReports] = useState<Report[]>([]);
+  const router = useRouter();
+  const [reports, setReports] = useState<ReportRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [scanPhase, setScanPhase] = useState<ScanPhase>("idle");
@@ -441,26 +302,10 @@ export function ReportsList() {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleDeleteReport = async (filename: string) => {
-    try {
-      const res = await api.delete(`/reports/${filename}`);
-      if (res.data?.success) {
-        toast.success("Report deleted successfully");
-        setReports((prev) => prev.filter((r) => r.filename !== filename));
-      } else {
-        toast.error(res.data?.message || "Failed to delete report");
-      }
-    } catch (err) {
-      console.error("Failed to delete report", err);
-      toast.error("Failed to delete report");
-    }
-  };
-
-  // Fetch history on mount
   useEffect(() => {
     const fetchHistory = async () => {
       try {
-        const res = await api.get("/reports/history");
+        const res = await api.get("/reports/history?page=1&limit=50");
         if (res.data?.success) {
           setReports(res.data.data ?? []);
         }
@@ -473,8 +318,27 @@ export function ReportsList() {
     fetchHistory();
   }, []);
 
+  const handleDeleteReport = async (filename: string) => {
+    try {
+      const res = await api.delete(`/reports/${encodeURIComponent(filename)}`);
+      if (res.data?.success) {
+        toast.success("Report deleted");
+        setReports((prev) => prev.filter((r) => r.filename !== filename));
+      } else {
+        toast.error(res.data?.message || "Failed to delete report");
+      }
+    } catch {
+      toast.error("Failed to delete report");
+    }
+  };
+
   const handleFile = useCallback(async (file: File) => {
-    const allowed = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+    const allowed = [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
     if (!allowed.includes(file.type)) {
       toast.error("Only PDF, JPG, PNG, or WebP files are supported.");
       return;
@@ -498,23 +362,26 @@ export function ReportsList() {
       });
 
       if (res.data?.success) {
-        const newReport: Report = {
+        const newReport: ReportRecord = {
           filename: res.data.filename ?? file.name,
           file_url: res.data.file_url ?? "",
           analysis: res.data.analysis ?? "",
           created_at: new Date().toISOString(),
         };
-        // Add to list in background
         setReports((prev) => [newReport, ...prev]);
-        // Show results in overlay
+        setScanFilename(newReport.filename);
         setScanAnalysis(newReport.analysis);
         setScanFileUrl(newReport.file_url);
-        setScanPhase("done");   // ← stays open showing summary
+        setScanPhase("done");
+        toast.success("Report analyzed and saved");
       } else {
-        throw new Error(res.data?.message ?? "Analysis failed. Please try again.");
+        throw new Error(
+          res.data?.message ?? "Analysis failed. Please try again."
+        );
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to analyze report.";
+      const msg =
+        err instanceof Error ? err.message : "Failed to analyze report.";
       toast.error(msg);
       setScanPhase("idle");
       setScanFilename("");
@@ -523,146 +390,177 @@ export function ReportsList() {
     }
   }, []);
 
-  const closeScanOverlay = () => {
+  const closeScanModal = () => {
     setScanPhase("idle");
     setScanFilename("");
     setScanAnalysis("");
     setScanFileUrl("");
   };
 
-  const onFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) handleFile(file);
-  };
-
-  const onDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      setIsDragging(false);
-      const file = e.dataTransfer.files?.[0];
-      if (file) handleFile(file);
-    },
-    [handleFile]
-  );
-
-  const filtered = reports.filter((r) =>
-    r.filename.toLowerCase().includes(searchTerm.toLowerCase())
+  const filtered = reports.filter(
+    (r) =>
+      r.filename.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      r.analysis?.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-12">
-      {/* Scan + Results overlay */}
+    <div className="space-y-6 pb-8">
       {scanPhase !== "idle" && (
-        <ScanOverlay
+        <ScanModal
           filename={scanFilename}
           phase={scanPhase}
           analysis={scanAnalysis}
           fileUrl={scanFileUrl}
-          onClose={closeScanOverlay}
+          onClose={closeScanModal}
+          onOpenDetails={() => {
+            const target = scanFilename;
+            closeScanModal();
+            router.push(`/reports/${encodeURIComponent(target)}`);
+          }}
         />
       )}
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <TypographyH1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Medical Reports
-        </TypographyH1>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            Medical Reports
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Upload lab results or diagnostic files for structured AI
+            explanations and clinical indicator highlights.
+          </p>
+        </div>
         <Button
-          className="gap-2 bg-linear-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md shadow-blue-500/25 rounded-xl"
           onClick={() => fileInputRef.current?.click()}
           disabled={scanPhase !== "idle"}
         >
-          <Upload className="h-4 w-4" /> Upload New Report
+          <Upload className="h-4 w-4" />
+          Upload Report
         </Button>
       </div>
 
-      {/* Upload drop zone */}
-      <div
-        onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={onDrop}
-        onClick={() => fileInputRef.current?.click()}
-        className={`relative border-2 border-dashed rounded-2xl p-10 flex flex-col items-center justify-center gap-3 cursor-pointer transition-all duration-200 group
-          ${isDragging
-            ? "border-blue-500 bg-blue-50 scale-[1.01]"
-            : "border-slate-300 bg-white hover:border-blue-400 hover:bg-blue-50/30"
-          }`}
-      >
-        <div
-          className={`rounded-2xl p-4 mb-1 transition-colors duration-200 ${
-            isDragging ? "bg-blue-100" : "bg-slate-100 group-hover:bg-blue-100"
-          }`}
-        >
-          <Upload
-            className={`h-7 w-7 transition-colors duration-200 ${
-              isDragging ? "text-blue-600" : "text-slate-400 group-hover:text-blue-500"
+      {/* Upload Dropzone */}
+      <Card>
+        <CardContent className="p-0">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) handleFile(file);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            className={`rounded-xl border-2 border-dashed p-8 sm:p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
+              isDragging
+                ? "border-teal-600 bg-teal-50/50 dark:bg-teal-950/20"
+                : "border-slate-200 dark:border-slate-800 hover:border-teal-500/60 hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
             }`}
-          />
-        </div>
-        <TypographyH3 className="text-base font-semibold text-slate-800">
-          {isDragging ? "Drop to analyze" : "Upload a medical report"}
-        </TypographyH3>
-        <TypographyP className="text-sm text-slate-500 text-center max-w-xs">
-          Drag &amp; drop your PDF, JPG, or PNG file here, or click to browse. AI will extract and
-          summarize it instantly.
-        </TypographyP>
-        <Button
-          variant="outline"
-          size="sm"
-          className="rounded-xl mt-1 pointer-events-none"
-          tabIndex={-1}
-        >
-          Browse Files
-        </Button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,image/jpeg,image/png,image/webp"
-          className="hidden"
-          onChange={onFileInput}
-        />
-      </div>
-
-      {/* Search */}
-      <div className="relative">
-        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-        <Input
-          placeholder="Search reports..."
-          className="pl-10 rounded-xl border-slate-200 bg-white"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
-      </div>
-
-      {/* Report list */}
-      {isLoadingHistory ? (
-        <div className="flex items-center justify-center py-16 gap-3 text-slate-400">
-          <div className="w-5 h-5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-          <span className="text-sm font-medium">Loading reports...</span>
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-16 gap-3 text-slate-400">
-          <div className="p-4 rounded-2xl bg-slate-100">
-            <AlertTriangle className="h-8 w-8" />
+          >
+            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400">
+              <Upload className="h-5 w-5" />
+            </div>
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {isDragging
+                ? "Drop file to analyze"
+                : "Click to upload or drag and drop"}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md">
+              Supports PDF documents and JPG, PNG, or WebP scans up to 20 MB.
+            </p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleFile(file);
+              }}
+            />
           </div>
-          <p className="text-sm font-medium">
-            {searchTerm
-              ? "No reports match your search."
-              : "No reports yet. Upload your first one!"}
-          </p>
+        </CardContent>
+      </Card>
+
+      {/* Search & Count */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <Input
+            placeholder="Search by report name or finding..."
+            className="pl-10"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
           {searchTerm && (
             <button
+              type="button"
               onClick={() => setSearchTerm("")}
-              className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-500 font-semibold"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              aria-label="Clear search"
             >
-              <X className="h-3 w-3" /> Clear search
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
+        <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+          {filtered.length} {filtered.length === 1 ? "report" : "reports"}
+        </span>
+      </div>
+
+      {/* History List */}
+      {isLoadingHistory ? (
+        <div className="space-y-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={FileText}
+          title={
+            searchTerm
+              ? "No matching reports found"
+              : "No medical reports uploaded yet"
+          }
+          description={
+            searchTerm
+              ? "Try a different keyword or clear the search filter."
+              : "Upload your first lab result or diagnostic scan above to start tracking your health records."
+          }
+          action={
+            searchTerm ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSearchTerm("")}
+              >
+                Clear search
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload report
+              </Button>
+            )
+          }
+        />
       ) : (
         <div className="space-y-3">
-          {filtered.map((report, i) => (
-            <ReportCard key={`${report.filename}-${i}`} report={report} onDelete={handleDeleteReport} />
+          {filtered.map((report, idx) => (
+            <ReportRow
+              key={`${report.filename}-${idx}`}
+              report={report}
+              onDelete={handleDeleteReport}
+            />
           ))}
         </div>
       )}
