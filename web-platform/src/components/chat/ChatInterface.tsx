@@ -190,7 +190,7 @@ export function ChatInterface() {
 
     try {
       const response = await api.post("/ai/chat", {
-        user_id: user?.id || "demo-user",
+        user_id: user?.email || user?.id || "demo-user",
         message: messageContent,
         language: "en",
       });
@@ -243,7 +243,7 @@ export function ChatInterface() {
 
         <div className="p-4 border-t border-slate-200 bg-slate-100/50 dark:border-slate-800 dark:bg-slate-900/50">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-full bg-linear-to-tr from-sky-400 to-indigo-500 flex items-center justify-center p-[2px]">
+            <div className="h-10 w-10 rounded-full bg-linear-to-tr from-sky-400 to-indigo-500 flex items-center justify-center p-0.5">
               <div className="bg-white dark:bg-slate-950 w-full h-full rounded-full flex items-center justify-center">
                 <Sparkles className="h-5 w-5 text-sky-500" />
               </div>
@@ -301,7 +301,7 @@ export function ChatInterface() {
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="flex flex-wrap gap-2 justify-end">
                       {msg.attachments.map((att) => (
-                        <div key={att.id} className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm max-w-[200px]">
+                        <div key={att.id} className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm max-w-50">
                           {att.type === "image" && att.url ? (
                             <>
                               {/* eslint-disable-next-line @next/next/no-img-element */}
