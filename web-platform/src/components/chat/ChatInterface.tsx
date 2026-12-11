@@ -1,20 +1,37 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import {
-  Send, Bot, User, Sparkles, Mic, MicOff, Paperclip,
-  Image as ImageIcon, Plus, MessageSquare, X, FileText, ArrowLeft,
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  FileText,
+  Globe,
+  History,
+  Image as ImageIcon,
+  Mic,
+  MicOff,
+  Paperclip,
+  Plus,
+  Send,
+  ShieldAlert,
+  Trash2,
+  User,
+  X,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { toast } from "sonner";
-import { motion, AnimatePresence } from "motion/react";
-import { TypographyH2, TypographyH3, TypographyP, TypographySmall } from "@/components/ui/typography";
 import api from "@/services/api";
 import { useAuth } from "@/context/AuthContext";
-
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import {
+  SUPPORTED_LANGUAGES,
+  getStoredLanguage,
+  setStoredLanguage,
+} from "@/lib/clinical";
+import { cn } from "@/lib/utils";
+import type { ReportRecord } from "@/components/reports/ReportsList";
 
 interface SpeechRecognitionEvent {
   resultIndex: number;
@@ -36,6 +53,7 @@ interface SpeechRecognitionConstructor {
 interface SpeechRecognition extends EventTarget {
   continuous: boolean;
   interimResults: boolean;
+  lang: string;
   onstart: () => void;
   onresult: (event: SpeechRecognitionEvent) => void;
   onerror: (event: Event) => void;
@@ -49,58 +67,252 @@ interface Attachment {
   type: "file" | "image";
   name: string;
   url?: string;
+  textContent?: string;
 }
 
 interface Message {
   id: string;
   role: "user" | "ai";
   content: string;
+  timestamp: string;
   attachments?: Attachment[];
+  reportContextName?: string;
 }
 
-interface ChatSession {
+interface ChatThread {
   id: string;
   title: string;
-  time: string;
+  updatedAt: string;
+  messages: Message[];
+}
+
+const SUGGESTED_PROMPTS = [
+  "I have had a mild headache and fatigue for two days. What should I monitor?",
+  "Can you explain common blood panel markers like LDL, HDL, and HbA1c?",
+  "What symptoms suggest I should book an urgent doctor consultation?",
+  "How can I prepare questions for my upcoming cardiology check-up?",
+];
+
+function renderFormattedMessage(content: string) {
+  const paragraphs = content.split("\n");
+  return (
+    <div className="space-y-2 text-sm leading-relaxed">
+      {paragraphs.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return null;
+
+        const isCritical = line.startsWith("CRITICAL:");
+        const isUrgent = line.startsWith("URGENT:");
+        const isDisclaimer = line.startsWith("IMPORTANT:");
+
+        if (isCritical || isUrgent) {
+          return (
+            <div
+              key={idx}
+              className={cn(
+                "rounded-lg border p-3 text-xs font-medium flex items-start gap-2",
+                isCritical
+                  ? "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+                  : "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+              )}
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{line}</span>
+            </div>
+          );
+        }
+
+        if (isDisclaimer) {
+          return (
+            <p
+              key={idx}
+              className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-500 dark:text-slate-400"
+            >
+              {line}
+            </p>
+          );
+        }
+
+        const isBullet = /^[*\-•]\s+/.test(line);
+        const cleanText = isBullet ? line.replace(/^[*\-•]\s+/, "") : line;
+        const parts = cleanText.split(/(\*\*[^*]+\*\*)/g);
+        const formatted = parts.map((part, pIdx) => {
+          const boldMatch = part.match(/^\*\*([^*]+)\*\*$/);
+          if (boldMatch) {
+            return (
+              <strong
+                key={pIdx}
+                className="font-semibold text-slate-900 dark:text-white"
+              >
+                {boldMatch[1]}
+              </strong>
+            );
+          }
+          return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+        });
+
+        if (isBullet) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[#2563EB] dark:bg-blue-400 shrink-0" />
+              <span>{formatted}</span>
+            </div>
+          );
+        }
+
+        return <p key={idx}>{formatted}</p>;
+      })}
+    </div>
+  );
 }
 
 export function ChatInterface() {
-  const [messages, setMessages] = useState<Message[]>([
-    { id: "1", role: "ai", content: "Hello! I am your MediCare AI Assistant. How can I help you regarding your health today?" },
-  ]);
-  const [input, setInput] = useState(() => {
+  const { user } = useAuth();
+  const storageKey = `medicare_chat_threads_${user?.email || "guest"}`;
+
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState<string>(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("chat_draft_message") || "";
     }
     return "";
   });
+  const [language, setLanguage] = useState<string>(() =>
+    getStoredLanguage(user?.email)
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [selectedReport, setSelectedReport] = useState<ReportRecord | null>(
+    null
+  );
+  const [showReportPicker, setShowReportPicker] = useState(false);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognition | null>(null);
-  const router = useRouter();
-  const { user } = useAuth();
 
-  const recentChats: ChatSession[] = [
-    { id: "c1", title: "Blood pressure analysis", time: "Today" },
-    { id: "c2", title: "Skin rash symptoms", time: "Yesterday" },
-    { id: "c3", title: "Vitamin D deficiency", time: "Last Week" },
-  ];
+  // Hydrate saved local chat threads and prefill ?q= query param if present
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const searchParams =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search)
+          : null;
+      const qParam = searchParams?.get("q")?.trim();
+      const reportParam = searchParams?.get("report");
 
-  const suggestedPrompts = [
-    "I have had a mild headache for two days.",
-    "What do my last blood test results mean?",
-    "Can you explain hypertension in simple terms?",
-    "I'm feeling fatigued constantly.",
-  ];
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed: ChatThread[] = JSON.parse(raw);
+          setThreads(parsed);
+          if (parsed.length > 0 && !qParam && !reportParam) {
+            setActiveThreadId(parsed[0].id);
+            setMessages(parsed[0].messages);
+          }
+        }
+      } catch {
+        // Ignore malformed local storage
+      }
+
+      if (qParam) {
+        setActiveThreadId(null);
+        setMessages([]);
+        setInput(qParam);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [storageKey]);
+
+  // Fetch user's medical reports for optional clinical context
+  useEffect(() => {
+    const loadReports = async () => {
+      try {
+        const res = await api.get("/reports/history?page=1&limit=25");
+        if (res.data?.success) {
+          const list: ReportRecord[] = res.data.data ?? [];
+          setReports(list);
+
+          if (typeof window !== "undefined") {
+            const reportParam = new URLSearchParams(window.location.search).get(
+              "report"
+            );
+            if (reportParam) {
+              const matched = list.find(
+                (r) => r.filename === decodeURIComponent(reportParam)
+              );
+              if (matched) {
+                setSelectedReport(matched);
+                setActiveThreadId(null);
+                setMessages([]);
+              }
+            }
+          }
+        }
+      } catch {
+        // Optional context; silently ignore if reports endpoint unavailable
+      }
+    };
+    loadReports();
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("chat_draft_message", input);
   }, [input]);
+
+  const persistThreads = useCallback(
+    (nextThreads: ChatThread[]) => {
+      setThreads(nextThreads);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(nextThreads.slice(0, 20)));
+      } catch {
+        // Ignore quota errors
+      }
+    },
+    [storageKey]
+  );
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, isLoading]);
+
+  const handleLanguageChange = (nextLang: string) => {
+    setLanguage(nextLang);
+    setStoredLanguage(nextLang, user?.email);
+  };
+
+  const handleNewChat = () => {
+    setActiveThreadId(null);
+    setMessages([]);
+    setAttachments([]);
+    setMobileHistoryOpen(false);
+  };
+
+  const handleSelectThread = (thread: ChatThread) => {
+    setActiveThreadId(thread.id);
+    setMessages(thread.messages);
+    setMobileHistoryOpen(false);
+  };
+
+  const handleDeleteThread = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = threads.filter((t) => t.id !== id);
+    persistThreads(updated);
+    if (activeThreadId === id) {
+      setActiveThreadId(null);
+      setMessages([]);
+    }
+  };
 
   const toggleRecording = () => {
     if (isRecording) {
@@ -109,16 +321,36 @@ export function ChatInterface() {
       return;
     }
 
-    if (!("webkitSpeechRecognition" in window || "SpeechRecognition" in window)) {
+    if (
+      !("webkitSpeechRecognition" in window || "SpeechRecognition" in window)
+    ) {
       toast.error("Speech recognition is not supported in this browser.");
       return;
     }
 
-    const SpeechRecognition = (window as unknown as { SpeechRecognition: SpeechRecognitionConstructor }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition: SpeechRecognitionConstructor }).webkitSpeechRecognition;
+    const SpeechRecognition =
+      (
+        window as unknown as {
+          SpeechRecognition: SpeechRecognitionConstructor;
+        }
+      ).SpeechRecognition ||
+      (
+        window as unknown as {
+          webkitSpeechRecognition: SpeechRecognitionConstructor;
+        }
+      ).webkitSpeechRecognition;
+
     const recognition = new SpeechRecognition();
     recognitionRef.current = recognition;
     recognition.continuous = false;
     recognition.interimResults = true;
+    const voiceLangMap: Record<string, string> = {
+      en: "en-US",
+      hi: "hi-IN",
+      te: "te-IN",
+      ta: "ta-IN",
+    };
+    recognition.lang = voiceLangMap[language] || "en-US";
     recognition.onstart = () => setIsRecording(true);
 
     let startTranscript = input;
@@ -144,316 +376,661 @@ export function ChatInterface() {
     recognition.start();
   };
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+  const handleFileUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    type: "file" | "image"
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages, isLoading, attachments]);
+    const baseAttachment: Attachment = {
+      id: Date.now().toString(),
+      type,
+      name: file.name,
+      url: type === "image" ? URL.createObjectURL(file) : undefined,
+    };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, type: "file" | "image") => {
-    if (e.target.files && e.target.files.length > 0) {
-      const file = e.target.files[0];
-      const newAttachment: Attachment = {
-        id: Date.now().toString(),
-        type,
-        name: file.name,
-        url: type === "image" ? URL.createObjectURL(file) : undefined,
+    if (type === "file" && file.type === "text/plain") {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setAttachments((prev) => [
+          ...prev,
+          {
+            ...baseAttachment,
+            textContent:
+              typeof reader.result === "string"
+                ? reader.result.slice(0, 2000)
+                : undefined,
+          },
+        ]);
       };
-      setAttachments((prev) => [...prev, newAttachment]);
-      e.target.value = "";
+      reader.readAsText(file);
+    } else {
+      setAttachments((prev) => [...prev, baseAttachment]);
     }
+    e.target.value = "";
   };
 
   const removeAttachment = (id: string) => {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() && attachments.length === 0) return;
+  const sendMessage = async (overrideText?: string) => {
+    const messageContent = (overrideText ?? input).trim();
+    if (!messageContent && attachments.length === 0) return;
 
-    const messageContent = input.trim();
+    const displayContent =
+      messageContent ||
+      `Shared ${attachments.map((a) => a.name).join(", ")}`;
 
     const userMessage: Message = {
       id: Date.now().toString(),
       role: "user",
-      content: messageContent,
+      content: displayContent,
+      timestamp: new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
       attachments: attachments.length > 0 ? [...attachments] : undefined,
+      reportContextName: selectedReport?.filename,
     };
 
-    setMessages((prev) => [...prev, userMessage]);
-    setInput("");
+    const nextMessages = [...messages, userMessage];
+    setMessages(nextMessages);
+    if (!overrideText) setInput("");
+    const currentAttachments = [...attachments];
     setAttachments([]);
     setIsLoading(true);
 
+    // Build payload message preserving backend /ai/chat contract
+    let payloadMessage = messageContent || "Please review the attached file details.";
+    const textAttachmentNotes = currentAttachments
+      .filter((a) => a.textContent)
+      .map((a) => `[Attached Text - ${a.name}]:\n${a.textContent}`)
+      .join("\n\n");
+
+    const contextSections: string[] = [];
+    if (selectedReport) {
+      contextSections.push(
+        `[Medical Report Context - ${selectedReport.filename}]:\n${selectedReport.analysis.slice(
+          0,
+          2500
+        )}`
+      );
+    }
+    if (textAttachmentNotes) {
+      contextSections.push(textAttachmentNotes);
+    } else if (currentAttachments.length > 0 && !selectedReport) {
+      contextSections.push(
+        `[User attached files: ${currentAttachments
+          .map((a) => a.name)
+          .join(", ")}. Note: if this is an image or PDF report needing OCR extraction, recommend using the Medical Reports or Skin Analysis tool.]`
+      );
+    }
+
+    if (contextSections.length > 0) {
+      payloadMessage = `${contextSections.join("\n\n")}\n\nPatient Question:\n${payloadMessage}`;
+    }
+
+    const threadId = activeThreadId || `thread_${Date.now()}`;
+    const threadTitle =
+      messages.length === 0
+        ? displayContent.slice(0, 42) + (displayContent.length > 42 ? "…" : "")
+        : threads.find((t) => t.id === threadId)?.title ||
+          displayContent.slice(0, 42);
+
     try {
       const response = await api.post("/ai/chat", {
-        user_id: user?.id || "demo-user",
-        message: messageContent,
-        language: "en",
+        user_id: user?.email || user?.id || "demo-user",
+        message: payloadMessage,
+        language,
       });
 
       if (response.data && response.data.success) {
-        const aiResponse: Message = {
+        const aiMessage: Message = {
           id: (Date.now() + 1).toString(),
           role: "ai",
           content: response.data.response,
+          timestamp: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
         };
-        setMessages((prev) => [...prev, aiResponse]);
+
+        const updatedMessages = [...nextMessages, aiMessage];
+        setMessages(updatedMessages);
+        setActiveThreadId(threadId);
+
+        const updatedThreads = [
+          {
+            id: threadId,
+            title: threadTitle,
+            updatedAt: new Date().toISOString(),
+            messages: updatedMessages,
+          },
+          ...threads.filter((t) => t.id !== threadId),
+        ];
+        persistThreads(updatedThreads);
       } else {
         toast.error("Failed to get response from AI Assistant.");
       }
     } catch (error) {
-      console.error("AI Chat error:", error);
       const err = error as { response?: { data?: { detail?: string } } };
-      toast.error(err.response?.data?.detail || "An error occurred while connecting to the AI Assistant.");
+      toast.error(
+        err.response?.data?.detail ||
+          "Could not reach the AI Medical Assistant. Please try again."
+      );
     } finally {
       setIsLoading(false);
     }
   };
 
-  return (
-    <div className="flex h-screen w-full bg-white dark:bg-slate-950">
-      {/* Sidebar */}
-      <div className="hidden md:flex flex-col w-64 lg:w-72 border-r border-slate-200 bg-slate-50/50 dark:bg-slate-900/20 dark:border-slate-800">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-          <Button onClick={() => router.push("/dashboard")} variant="ghost" className="w-full justify-start gap-2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200">
-            <ArrowLeft className="h-4 w-4" /> Back to Dashboard
-          </Button>
-          <Button className="w-full justify-start gap-2 bg-white text-slate-700 hover:text-sky-600 hover:bg-sky-50 border border-slate-200 shadow-sm dark:bg-slate-900 dark:text-slate-300 dark:border-slate-800 dark:hover:bg-sky-900/30 dark:hover:text-sky-400">
-            <Plus className="h-4 w-4" /> New Chat
-          </Button>
-        </div>
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    sendMessage();
+  };
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-6">
-          <div>
-            <TypographyH3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3 px-2">Recent</TypographyH3>
-            <div className="space-y-1">
-              {recentChats.map((chat) => (
-                <button key={chat.id} className="w-full flex items-center gap-3 px-2 py-2 text-sm text-slate-600 hover:bg-slate-200/50 rounded-lg transition-colors group dark:text-slate-400 dark:hover:bg-slate-800">
-                  <MessageSquare className="h-4 w-4 text-slate-400 group-hover:text-sky-500" />
-                  <TypographySmall className="truncate flex-1 text-left">{chat.title}</TypographySmall>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="p-4 border-t border-slate-200 bg-slate-100/50 dark:border-slate-800 dark:bg-slate-900/50">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-full bg-linear-to-tr from-sky-400 to-indigo-500 flex items-center justify-center p-[2px]">
-              <div className="bg-white dark:bg-slate-950 w-full h-full rounded-full flex items-center justify-center">
-                <Sparkles className="h-5 w-5 text-sky-500" />
-              </div>
-            </div>
-            <div>
-              <TypographyP className="text-sm font-medium text-slate-900 dark:text-white">MediCare Plus</TypographyP>
-              <TypographyP className="text-xs text-sky-600 dark:text-sky-400">Upgrade for more limits</TypographyP>
-            </div>
-          </div>
-        </div>
+  const threadListContent = (
+    <div className="flex flex-col h-full">
+      <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
+        <Button
+          onClick={handleNewChat}
+          variant="outline"
+          className="w-full justify-start"
+          size="sm"
+        >
+          <Plus className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+          New Conversation
+        </Button>
       </div>
 
-      {/* Main Chat Area */}
-      <div className="flex-1 flex flex-col overflow-hidden bg-white dark:bg-slate-950 relative">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 md:px-6 py-4 dark:border-slate-800 bg-white/80 backdrop-blur-sm z-10 dark:bg-slate-950/80 absolute top-0 w-full">
-          <div className="flex items-center gap-3">
-            <Button onClick={() => router.push("/dashboard")} variant="ghost" size="icon" className="md:hidden text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 shrink-0">
-              <ArrowLeft className="h-5 w-5" />
+      <div className="flex-1 overflow-y-auto p-3 space-y-1">
+        <p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Conversations
+        </p>
+        {threads.length === 0 ? (
+          <p className="px-2 py-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Your conversation threads appear here as you chat with MediCare AI.
+          </p>
+        ) : (
+          threads.map((thread) => {
+            const isActive = thread.id === activeThreadId;
+            return (
+              <div
+                key={thread.id}
+                onClick={() => handleSelectThread(thread)}
+                className={cn(
+                  "group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer transition-colors",
+                  isActive
+                    ? "bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] dark:bg-blue-950/60 dark:text-blue-200 dark:border-blue-800/60"
+                    : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#111827] dark:text-slate-400 dark:hover:bg-slate-800/70"
+                )}
+              >
+                <span className="truncate flex-1">{thread.title}</span>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteThread(thread.id, e)}
+                  className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-rose-600 transition-opacity cursor-pointer"
+                  aria-label="Delete conversation"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-1 min-h-0 w-full dashboard-canvas relative">
+      {/* Desktop Conversation Sidebar */}
+      <aside className="hidden md:flex md:w-64 lg:w-72 flex-col border-r border-[#CBD5E1] dark:border-slate-800 bg-white dark:bg-[#0f172a] shrink-0">
+        {threadListContent}
+      </aside>
+
+      {/* Mobile History Sheet */}
+      {mobileHistoryOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileHistoryOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] bg-white dark:bg-[#0f172a] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col">
+            <div className="h-14 flex items-center justify-between px-4 border-b border-slate-200 dark:border-slate-800">
+              <span className="text-sm font-semibold">Chat History</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setMobileHistoryOpen(false)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="flex-1 overflow-hidden">{threadListContent}</div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Conversation Area */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Chat Sub-header */}
+        <div className="h-14 shrink-0 border-b border-[#CBD5E1] dark:border-slate-800 bg-white/95 dark:bg-[#0f172a] px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="md:hidden shrink-0"
+              onClick={() => setMobileHistoryOpen(true)}
+              aria-label="Open chat history"
+            >
+              <History className="h-4 w-4" />
             </Button>
-            <div className="h-8 w-8 rounded-lg bg-sky-100 flex items-center justify-center dark:bg-sky-900/50 shrink-0">
-              <Bot className="h-5 w-5 text-sky-600 dark:text-sky-400" />
+            <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
+              <Bot className="h-4 w-4" />
             </div>
-            <div>
-              <TypographyH2 className="text-base font-semibold text-slate-900 dark:text-white leading-tight">AI Health Assistant</TypographyH2>
-              <TypographyP className="text-xs text-green-600 dark:text-green-400 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-green-500"></span> Online
-              </TypographyP>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+                  MediCare AI Assistant
+                </h1>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#059669] dark:text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                  Ready
+                </span>
+              </div>
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
+                Powered by Gemini medical guidance &amp; safety triage
+              </p>
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-[#CBD5E1] dark:border-slate-800 bg-[#F1F5F9] dark:bg-slate-900 px-3 py-1">
+              <Globe className="h-3.5 w-3.5 text-slate-400" />
+              <select
+                aria-label="Assistant language"
+                value={language}
+                onChange={(e) => handleLanguageChange(e.target.value)}
+                className="bg-transparent text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((l) => (
+                  <option
+                    key={l.code}
+                    value={l.code}
+                    className="bg-white dark:bg-slate-900"
+                  >
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="md:hidden"
+              onClick={handleNewChat}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New
+            </Button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-6 md:px-8 pt-24 pb-4 space-y-6 scroll-smooth">
-          <AnimatePresence initial={false}>
-            {messages.map((msg) => (
-              <motion.div
-                key={msg.id}
-                initial={{ opacity: 0, y: 10, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.3 }}
-                className={`flex gap-4 max-w-3xl ${msg.role === "user" ? "ml-auto flex-row-reverse" : "mr-auto"}`}
-              >
-                <Avatar className="h-8 w-8 shrink-0 border border-slate-200 dark:border-slate-700 shadow-sm">
-                  {msg.role === "ai" ? (
-                    <AvatarFallback className="bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
-                      <Bot className="h-4 w-4" />
-                    </AvatarFallback>
-                  ) : (
-                    <AvatarFallback className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                      <User className="h-4 w-4" />
-                    </AvatarFallback>
-                  )}
-                </Avatar>
-
-                <div className={`flex flex-col gap-2 ${msg.role === "user" ? "items-end" : "items-start"}`}>
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="flex flex-wrap gap-2 justify-end">
-                      {msg.attachments.map((att) => (
-                        <div key={att.id} className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm max-w-[200px]">
-                          {att.type === "image" && att.url ? (
-                            <>
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={att.url} alt={att.name} className="w-full h-auto object-cover max-h-32" />
-                            </>
-                          ) : (
-                            <div className="flex items-center gap-2 p-3">
-                              <FileText className="h-8 w-8 text-indigo-500 shrink-0" />
-                              <TypographySmall className="text-xs text-slate-600 dark:text-slate-300 truncate w-24 leading-tight">{att.name}</TypographySmall>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {msg.content && (
-                    <div className={`rounded-2xl px-5 py-3.5 shadow-sm text-[15px] leading-relaxed ${
-                      msg.role === "user"
-                        ? "bg-sky-600 text-white rounded-tr-sm"
-                        : "bg-white border border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-200 rounded-tl-sm"
-                    }`}>
-                      <TypographyP>{msg.content}</TypographyP>
-                    </div>
-                  )}
+        {/* Messages Scroll Pane */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10">
+          <div className="mx-auto max-w-3xl space-y-6">
+            {messages.length === 0 ? (
+              <div className="py-8 sm:py-12 space-y-8">
+                <div className="text-center max-w-lg mx-auto space-y-3">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 border border-[#C7D2FE] dark:border-indigo-800">
+                    <Bot className="h-6 w-6" />
+                  </div>
+                  <h2 className="font-display text-xl font-bold tracking-tight text-[#111827] dark:text-slate-100">
+                    How can I help with your health today?
+                  </h2>
+                  <p className="text-sm text-[#64748B] dark:text-slate-400 leading-relaxed">
+                    Describe symptoms, ask about terminology in your lab
+                    reports, or attach a report from your history for context.
+                  </p>
                 </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
 
-          {isLoading && (
-            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex gap-4 max-w-2xl mr-auto">
-              <Avatar className="h-8 w-8 shrink-0 border border-slate-200 dark:border-slate-700 shadow-sm">
-                <AvatarFallback className="bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
-                  <Bot className="h-4 w-4" />
-                </AvatarFallback>
-              </Avatar>
-              <div className="rounded-2xl rounded-tl-sm px-5 py-4 bg-white border border-slate-200 dark:bg-slate-900 dark:border-slate-800 shadow-sm flex items-center h-12">
-                <div className="flex gap-1.5 items-center">
-                  {[0, 0.15, 0.3].map((delay, i) => (
-                    <motion.div
-                      key={i}
-                      animate={{ y: [0, -4, 0] }}
-                      transition={{ repeat: Infinity, duration: 0.6, delay }}
-                      className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-500"
-                    />
-                  ))}
-                </div>
-              </div>
-            </motion.div>
-          )}
-          <div ref={messagesEndRef} className="h-2" />
-        </div>
-
-        <div className="px-4 pb-4 md:px-8">
-          <div className="max-w-4xl mx-auto">
-            <AnimatePresence>
-              {messages.length <= 1 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  className="mb-4 flex flex-wrap gap-2 justify-center"
-                >
-                  {suggestedPrompts.map((prompt, i) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {SUGGESTED_PROMPTS.map((prompt, i) => (
                     <button
                       key={i}
+                      type="button"
                       onClick={() => setInput(prompt)}
-                      className="text-xs px-4 py-2 rounded-full border border-slate-200 bg-white/50 backdrop-blur-sm text-slate-600 hover:bg-white hover:border-sky-300 hover:text-sky-700 transition-all shadow-sm dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:border-sky-700 dark:hover:text-sky-400"
+                      className="dashboard-card text-left p-4 text-xs sm:text-sm text-[#111827] dark:text-slate-200 hover:border-[#2563EB]/60 transition-all cursor-pointer"
                     >
                       {prompt}
                     </button>
                   ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <div className="relative rounded-2xl border border-slate-200 bg-white shadow-sm focus-within:ring-2 focus-within:ring-sky-500/20 focus-within:border-sky-400 transition-all dark:bg-slate-900 dark:border-slate-800 dark:focus-within:border-sky-500 dark:focus-within:ring-sky-900/20">
-              {attachments.length > 0 && (
-                <div className="flex gap-3 p-3 border-b border-slate-100 dark:border-slate-800 overflow-x-auto">
-                  {attachments.map((att) => (
-                    <div key={att.id} className="relative group shrink-0 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-16 h-16 flex flex-col items-center justify-center">
-                      {att.type === "image" && att.url ? (
-                        <>
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={att.url} alt={att.name} className="w-full h-full object-cover" />
-                        </>
+                </div>
+              </div>
+            ) : (
+              messages.map((msg) => {
+                const isUser = msg.role === "user";
+                return (
+                  <div
+                    key={msg.id}
+                    className={cn(
+                      "flex gap-3 sm:gap-4",
+                      isUser ? "flex-row-reverse" : "flex-row"
+                    )}
+                  >
+                    <Avatar className="h-8 w-8 shrink-0 border border-slate-200 dark:border-slate-800 mt-0.5">
+                      {isUser ? (
+                        <AvatarFallback className="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          <User className="h-4 w-4" />
+                        </AvatarFallback>
                       ) : (
-                        <FileText className="h-6 w-6 text-indigo-500 mb-1" />
+                        <AvatarFallback className="bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
+                          <Bot className="h-4 w-4" />
+                        </AvatarFallback>
                       )}
+                    </Avatar>
+
+                    <div
+                      className={cn(
+                        "flex flex-col gap-1.5 max-w-[85%] sm:max-w-[78%]",
+                        isUser ? "items-end" : "items-start"
+                      )}
+                    >
+                      {msg.reportContextName && (
+                        <Badge variant="teal" className="text-[11px]">
+                          <FileText className="h-3 w-3" />
+                          Report context: {msg.reportContextName}
+                        </Badge>
+                      )}
+
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2 justify-end">
+                          {msg.attachments.map((att) => (
+                            <div
+                              key={att.id}
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden max-w-48"
+                            >
+                              {att.type === "image" && att.url ? (
+                                <>
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={att.url}
+                                    alt={att.name}
+                                    className="w-full h-auto max-h-32 object-cover"
+                                  />
+                                </>
+                              ) : (
+                                <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
+                                  <FileText className="h-4 w-4 text-[#2563EB] shrink-0" />
+                                  <span className="truncate">{att.name}</span>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className={cn(
+                          "rounded-2xl px-4 py-3",
+                          isUser
+                            ? "bg-[#0F172A] text-white dark:bg-[#2563EB] rounded-tr-sm shadow-xs"
+                            : "dashboard-card text-[#111827] dark:text-slate-200 rounded-tl-sm"
+                        )}
+                      >
+                        {isUser ? (
+                          <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                            {msg.content}
+                          </p>
+                        ) : (
+                          renderFormattedMessage(msg.content)
+                        )}
+                      </div>
+
+                      <span className="text-[10px] text-slate-400 px-1 tabular-nums">
+                        {msg.timestamp}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {isLoading && (
+              <div className="flex gap-3 sm:gap-4">
+                <Avatar className="h-8 w-8 shrink-0 border border-[#CBD5E1] dark:border-slate-800">
+                  <AvatarFallback className="bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
+                    <Bot className="h-4 w-4" />
+                  </AvatarFallback>
+                </Avatar>
+                <div className="dashboard-card rounded-tl-sm px-4 py-3 flex items-center gap-2.5 text-xs text-[#64748B]">
+                  <span className="h-3.5 w-3.5 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin" />
+                  Reviewing symptoms and clinical guidance...
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+        </div>
+
+        {/* Input Composer */}
+        <div className="shrink-0 border-t border-[#CBD5E1] dark:border-slate-800 bg-white/95 dark:bg-[#0f172a] px-4 py-3 sm:px-6">
+          <div className="mx-auto max-w-3xl space-y-2.5">
+            {/* Context & Attachment Bar */}
+            {(selectedReport || attachments.length > 0 || showReportPicker) && (
+              <div className="space-y-2">
+                {showReportPicker && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Select a medical report to include as context
+                      </span>
                       <button
                         type="button"
-                        onClick={() => removeAttachment(att.id)}
-                        className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 transition-opacity shadow-sm"
+                        onClick={() => setShowReportPicker(false)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
                       >
-                        <X className="w-3 h-3" />
+                        <X className="h-4 w-4" />
                       </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                    {reports.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No analyzed reports found in your history yet.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {reports.map((rep, idx) => {
+                          const active =
+                            selectedReport?.filename === rep.filename;
+                          return (
+                            <button
+                              key={`${rep.filename}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedReport(active ? null : rep);
+                                setShowReportPicker(false);
+                              }}
+                              className={cn(
+                                "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium cursor-pointer",
+                                active
+                                  ? "ios-glass-base ios-glass-primary"
+                                  : "ios-glass-base ios-glass-light"
+                              )}
+                            >
+                              <FileText className="h-3 w-3" />
+                              <span className="max-w-45 truncate">
+                                {rep.filename}
+                              </span>
+                              {active && <CheckCircle2 className="h-3 w-3" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <form onSubmit={handleSend} className="flex items-end gap-2 p-2 relative">
-                <input type="file" ref={fileInputRef} className="hidden" onChange={(e) => handleFileUpload(e, "file")} accept=".pdf,.doc,.docx,.txt" />
-                <input type="file" ref={imageInputRef} className="hidden" onChange={(e) => handleFileUpload(e, "image")} accept="image/*" />
+                {(selectedReport || attachments.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedReport && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#BFDBFE] dark:border-blue-800 bg-[#EFF6FF] dark:bg-blue-950/60 px-3 py-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-300">
+                        <FileText className="h-3.5 w-3.5" />
+                        Context: {selectedReport.filename}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReport(null)}
+                          className="ml-1 hover:text-[#111827] cursor-pointer"
+                          aria-label="Remove report context"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
 
-                <div className="flex gap-1 mb-1 ms-1 shrink-0">
-                  <Button type="button" variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} className="h-8 w-8 rounded-full text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800" title="Attach document">
-                    <Paperclip className="h-4 w-4" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" onClick={() => imageInputRef.current?.click()} className="h-8 w-8 rounded-full text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800" title="Upload image">
-                    <ImageIcon className="h-4 w-4" />
-                  </Button>
-                </div>
+                    {attachments.map((att) => (
+                      <span
+                        key={att.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#CBD5E1] dark:border-slate-700 bg-[#F1F5F9] dark:bg-slate-800 px-3 py-1 text-xs text-[#111827] dark:text-slate-300"
+                      >
+                        {att.type === "image" ? (
+                          <ImageIcon className="h-3.5 w-3.5 text-[#4F46E5]" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 text-[#4F46E5]" />
+                        )}
+                        <span className="max-w-40 truncate">
+                          {att.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.id)}
+                          className="ml-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          aria-label={`Remove ${att.name}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-                <div className="flex-1 min-w-0">
-                  <Input
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    placeholder={isRecording ? "Listening..." : "Type your query here..."}
-                    className="border-0 bg-transparent shadow-none focus-visible:ring-0 px-2 py-3 text-[15px] placeholder:text-slate-400 w-full"
-                    disabled={isLoading}
-                    autoFocus
-                  />
-                </div>
+            <form
+              onSubmit={handleFormSubmit}
+              className="dashboard-inner-box flex items-end gap-2 p-2 focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20 transition-all"
+            >
+              <input
+                type="file"
+                ref={fileInputRef}
+                className="hidden"
+                onChange={(e) => handleFileUpload(e, "file")}
+                accept=".pdf,.doc,.docx,.txt"
+              />
+              <input
+                type="file"
+                ref={imageInputRef}
+                className="hidden"
+                onChange={(e) => handleFileUpload(e, "image")}
+                accept="image/*"
+              />
 
-                <div className="flex gap-1.5 mb-1 mr-1 shrink-0">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={toggleRecording}
-                    className={`h-9 w-9 rounded-full transition-all ${isRecording ? "bg-red-100 text-red-600 hover:bg-red-200 hover:text-red-700 dark:bg-red-900/30 dark:text-red-400 animate-pulse" : "text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"}`}
-                    title={isRecording ? "Stop recording" : "Use microphone"}
-                  >
-                    {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={isLoading || (!input.trim() && attachments.length === 0)}
-                    size="icon"
-                    className={`h-9 w-9 rounded-full transition-all ${(!input.trim() && attachments.length === 0) ? "bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-600" : "bg-sky-600 text-white shadow-md shadow-sky-600/20 hover:bg-sky-700 active:scale-95"}`}
-                  >
-                    <Send className="h-4 w-4 transform translate-x-0.5 -translate-y-0.5" />
-                  </Button>
-                </div>
-              </form>
-            </div>
-            <div className="text-center mt-3">
-              <TypographySmall className="text-[11px] text-slate-400 dark:text-slate-500">
-                MediCare AI can make mistakes. Always verify important medical advice with a healthcare professional.
-              </TypographySmall>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShowReportPicker((v) => !v)}
+                  title="Attach analyzed report context"
+                  aria-label="Attach analyzed report context"
+                  className={cn(
+                    "h-9 w-9",
+                    (showReportPicker || selectedReport) &&
+                      "text-[#2563EB] bg-[#EFF6FF] dark:bg-blue-950/60 dark:text-blue-400"
+                  )}
+                >
+                  <FileText className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach document"
+                  aria-label="Attach document"
+                  className="h-9 w-9"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => imageInputRef.current?.click()}
+                  title="Upload image"
+                  aria-label="Upload image"
+                  className="h-9 w-9"
+                >
+                  <ImageIcon className="h-4 w-4" />
+                </Button>
+              </div>
+
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={
+                  isRecording
+                    ? "Listening..."
+                    : "Describe symptoms or ask about your report..."
+                }
+                disabled={isLoading}
+                className="flex-1 min-w-0 bg-transparent px-2 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+              />
+
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={toggleRecording}
+                  title={isRecording ? "Stop recording" : "Voice input"}
+                  aria-label={isRecording ? "Stop recording" : "Voice input"}
+                  className={cn(
+                    "h-9 w-9",
+                    isRecording &&
+                      "bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/50 dark:text-rose-400"
+                  )}
+                >
+                  {isRecording ? (
+                    <MicOff className="h-4 w-4" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
+                </Button>
+
+                <Button
+                  type="submit"
+                  size="icon"
+                  disabled={
+                    isLoading || (!input.trim() && attachments.length === 0)
+                  }
+                  aria-label="Send message"
+                  className="h-9 w-9"
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              </div>
+            </form>
+
+            <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>
+                For informational guidance only. Seek immediate emergency care
+                for severe or life-threatening symptoms.
+              </span>
             </div>
           </div>
         </div>

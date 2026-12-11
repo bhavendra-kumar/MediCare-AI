@@ -1,34 +1,244 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: var(--font-inter);
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 /* Enable class-based dark mode used by ThemeContext */
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --surface-canvas: #edf1f7;
+  --surface-card: #ffffff;
+  --surface-muted: #eef2ff;
+  --surface-sidebar: #0f172a;
+  --ink-primary: #111827;
+  --ink-secondary: #64748b;
+  --ink-muted: #94a3b8;
+  --line-subtle: #cbd5e1;
+  --brand-primary: #2563eb;
+  --brand-primary-hover: #1d4ed8;
+  --brand-emerald: #10b981;
+}
+
+.dark {
+  --surface-canvas: #090e17;
+  --surface-card: #0f172a;
+  --surface-muted: #162032;
+  --surface-sidebar: #0b1120;
+  --ink-primary: #f8fafc;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --line-subtle: #1e293b;
+  --brand-primary: #3b82f6;
+  --brand-primary-hover: #2563eb;
+  --brand-emerald: #10b981;
+}
+
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-50 antialiased;
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    @apply font-sans antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-blue-900/50 dark:selection:text-blue-100;
   }
 }
 
-/* Blob animation used in Login/Register backgrounds */
-@keyframes blob {
-  0% { transform: translate(0px, 0px) scale(1); }
-  33% { transform: translate(30px, -50px) scale(1.1); }
-  66% { transform: translate(-20px, 20px) scale(0.9); }
-  100% { transform: translate(0px, 0px) scale(1); }
+.font-display {
+  font-family: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
-.animate-blob {
-  animation: blob 7s infinite;
+@layer components {
+  /* 1. Page Background — Cool Slate Tint so White Cards Pop */
+  .dashboard-canvas {
+    background-color: #edf1f7;
+  }
+
+.dark .dashboard-canvas {
+  background-color: #090e17;
 }
 
-.animation-delay-2000 {
-  animation-delay: 2s;
+/* 2. Elevated Pure White Card */
+.dashboard-card {
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 16px;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 16px -4px rgba(15, 23, 42, 0.06);
 }
 
-.animation-delay-4000 {
-  animation-delay: 4s;
+.dark .dashboard-card {
+  background-color: #0f172a;
+  border-color: #1e293b;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 6px 16px -4px rgba(0, 0, 0, 0.35);
+}
+
+/* 3. Recessed Inner Box / Empty State Box */
+.dashboard-inner-box {
+  background-color: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+}
+
+.dark .dashboard-inner-box {
+  background-color: rgba(15, 23, 42, 0.6);
+  border-color: #1e293b;
+}
+
+/* 4. Top Header Bar — Frosted Separation */
+.dashboard-header {
+  background-color: rgba(237, 241, 247, 0.85);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.dark .dashboard-header {
+  background-color: rgba(15, 23, 42, 0.85);
+  border-bottom-color: rgba(30, 41, 59, 0.85);
+}
+
+/* Base iOS Liquid Glass Physics (Zero Gradients) */
+.ios-glass-base {
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.ios-glass-base:hover {
+  transform: translateY(-1px);
+}
+
+.ios-glass-base:active {
+  transform: scale(0.97);
+}
+
+/* 1. Primary Flat Royal Blue Glass Button (+ Upload Lab Report, Send) */
+.ios-glass-primary {
+  background-color: rgba(37, 99, 235, 0.88);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.55),
+    0 8px 20px -4px rgba(37, 99, 235, 0.36);
+}
+
+.ios-glass-primary:hover {
+  background-color: rgba(29, 78, 216, 0.94);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.65),
+    0 10px 24px -4px rgba(37, 99, 235, 0.45);
+}
+
+/* 2. Secondary Frosted White Glass Button (Ask AI Assistant, Pills, Bell, Search) */
+.ios-glass-light {
+  background-color: rgba(255, 255, 255, 0.68);
+  color: #111827;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.95),
+    0 4px 14px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 1px rgba(226, 232, 240, 0.8);
+}
+
+.ios-glass-light:hover {
+  background-color: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 1),
+    0 6px 18px -2px rgba(15, 23, 42, 0.09),
+    0 0 0 1px rgba(203, 213, 225, 0.9);
+}
+
+.dark .ios-glass-light {
+  background-color: rgba(30, 41, 59, 0.72);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.16),
+    0 4px 14px -2px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(51, 65, 85, 0.7);
+}
+
+.dark .ios-glass-light:hover {
+  background-color: rgba(30, 41, 59, 0.92);
+}
+
+/* 3. Quick Care Action Row Glass Tile */
+.ios-glass-row {
+  background-color: rgba(248, 250, 252, 0.72);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 8px rgba(15, 23, 42, 0.03),
+    0 0 0 1px #e2e8f0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.ios-glass-row:hover {
+  background-color: rgba(255, 255, 255, 0.95);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 6px 16px rgba(15, 23, 42, 0.06),
+    0 0 0 1px #cbd5e1;
+}
+
+.ios-glass-row:active {
+  transform: scale(0.985);
+}
+
+.dark .ios-glass-row {
+  background-color: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 2px 8px rgba(0, 0, 0, 0.25),
+    0 0 0 1px rgba(51, 65, 85, 0.6);
+}
+
+.dark .ios-glass-row:hover {
+  background-color: rgba(30, 41, 59, 0.85);
+}
+
+/* 4. Sidebar Active Frosted Glass Pill */
+.ios-glass-sidebar-active {
+  background-color: rgba(37, 99, 235, 0.28);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+}
+
+/* Subtle clinical scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
 }

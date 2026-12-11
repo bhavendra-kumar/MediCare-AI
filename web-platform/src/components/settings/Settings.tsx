@@ -1,26 +1,60 @@
 "use client";
 
-import React, { useRef } from "react";
-import { Moon, Sun, Monitor, Shield, User, Camera, Eye, EyeOff, LogOut } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
+import React, { useRef, useState } from "react";
+import {
+  Camera,
+  Eye,
+  EyeOff,
+  Globe,
+  LogOut,
+  Monitor,
+  Moon,
+  Shield,
+  Sun,
+  User as UserIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+import api from "@/services/api";
+import { useTheme } from "@/context/ThemeContext";
+import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useTheme } from "@/context/ThemeContext";
+import { Label } from "@/components/ui/label";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { useAuth } from "@/context/AuthContext";
-import { TypographyH1, TypographyH3, TypographyP } from "@/components/ui/typography";
-import { toast } from "sonner";
+import {
+  SUPPORTED_LANGUAGES,
+  getStoredLanguage,
+  setStoredLanguage,
+} from "@/lib/clinical";
+import { cn } from "@/lib/utils";
 
 export function Settings() {
   const { theme, setTheme } = useTheme();
   const { user, updateUser, logout } = useAuth();
-  const [isEditingProfile, setIsEditingProfile] = React.useState(false);
 
-  // Profile State
-  const [name, setName] = React.useState("");
-  const [bio, setBio] = React.useState("");
-  const [avatarPreview, setAvatarPreview] = React.useState("");
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [name, setName] = useState(user?.name || "");
+  const [bio, setBio] = useState(user?.bio || "");
+  const [avatarPreview, setAvatarPreview] = useState(user?.avatar || "");
+
+  const [language, setLanguage] = useState(() => getStoredLanguage(user?.email));
+  const [isSavingLang, setIsSavingLang] = useState(false);
+
+  const [isEditingPassword, setIsEditingPassword] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleEditProfile = () => {
     setName(user?.name || "");
@@ -29,30 +63,20 @@ export function Settings() {
     setIsEditingProfile(true);
   };
 
-  // Security State
-  const [newPassword, setNewPassword] = React.useState("");
-  const [confirmPassword, setConfirmPassword] = React.useState("");
-  const [showNew, setShowNew] = React.useState(false);
-  const [showConfirm, setShowConfirm] = React.useState(false);
-  const [isEditingPassword, setIsEditingPassword] = React.useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        toast.error("File is too large. Max size is 2MB.");
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setAvatarPreview(reader.result as string);
-        toast.success("Profile photo updated temporarily. Save changes to keep it.");
-        setIsEditingProfile(true);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error("File is too large. Max size is 2MB.");
+      return;
     }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setAvatarPreview(reader.result as string);
+      setIsEditingProfile(true);
+      toast.success("Photo preview ready. Save profile changes to apply.");
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSaveProfile = () => {
@@ -60,9 +84,9 @@ export function Settings() {
       toast.error("Name cannot be empty");
       return;
     }
-    updateUser({ name, bio, avatar: avatarPreview });
+    updateUser({ name: name.trim(), bio, avatar: avatarPreview });
     setIsEditingProfile(false);
-    toast.success("Profile updated successfully!");
+    toast.success("Profile updated successfully");
   };
 
   const handleCancelProfile = () => {
@@ -72,248 +96,382 @@ export function Settings() {
     setAvatarPreview(user?.avatar || "");
   };
 
-  const handleUpdatePassword = () => {
+  const handleLanguageSelect = async (langCode: string) => {
+    setLanguage(langCode);
+    setStoredLanguage(langCode, user?.email);
+    setIsSavingLang(true);
+    try {
+      await api.post("/auth/update-language", {
+        language: langCode,
+        email: user?.email || undefined,
+      });
+      toast.success("Language preference updated");
+    } catch {
+      toast.success("Language preference saved locally");
+    } finally {
+      setIsSavingLang(false);
+    }
+  };
+
+  const handleUpdatePassword = async () => {
     if (newPassword.length < 8) {
       toast.error("New password must be at least 8 characters long.");
       return;
     }
-    if (!/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/[0-9]/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
-      toast.error("New password must contain uppercase, lowercase, number, and special character.");
+    if (
+      !/[A-Z]/.test(newPassword) ||
+      !/[a-z]/.test(newPassword) ||
+      !/[0-9]/.test(newPassword) ||
+      !/[^A-Za-z0-9]/.test(newPassword)
+    ) {
+      toast.error(
+        "Password must include uppercase, lowercase, number, and special character."
+      );
       return;
     }
     if (newPassword !== confirmPassword) {
-      toast.error("New passwords do not match.");
+      toast.error("Passwords do not match.");
       return;
     }
 
-    // Mock successful password change
-    setNewPassword("");
-    setConfirmPassword("");
-    setIsEditingPassword(false);
-    toast.success("Password updated successfully!");
+    setIsUpdatingPassword(true);
+    try {
+      if (user?.email) {
+        const res = await api.post("/auth/reset-password", {
+          email: user.email,
+          password: newPassword,
+        });
+        if (res.data && !res.data.success) {
+          toast.error(res.data.message || "Failed to update password");
+          return;
+        }
+      }
+      setNewPassword("");
+      setConfirmPassword("");
+      setIsEditingPassword(false);
+      toast.success("Password updated successfully");
+    } catch {
+      toast.error("Could not update password. Please try again.");
+    } finally {
+      setIsUpdatingPassword(false);
+    }
   };
 
-  const handleCancelPassword = () => {
-    setNewPassword("");
-    setConfirmPassword("");
-    setIsEditingPassword(false);
-  };
+  const initials = (user?.name || "U")
+    .split(" ")
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-10">
       <div>
-        <TypographyH1 className="text-2xl text-left tracking-tight text-slate-900 dark:text-white">Settings</TypographyH1>
-        <TypographyP className="text-slate-500 mt-1 dark:text-slate-400 not-first:mt-1">Manage your application preferences and security.</TypographyP>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+          Settings
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          Configure appearance, AI language preferences, account profile, and
+          security.
+        </p>
       </div>
 
-      <div className="space-y-6">
-        {/* Appearance */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Sun className="h-5 w-5" /> Appearance
-            </CardTitle>
-            <CardDescription>Customize how MediCare AI looks on your device.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-lg">
-              <Button
-                variant={theme === "light" ? "default" : "outline"}
-                className="justify-start gap-2"
-                onClick={() => setTheme("light")}
-              >
-                <Sun className="h-4 w-4" /> Light
-              </Button>
-              <Button
-                variant={theme === "dark" ? "default" : "outline"}
-                className="justify-start gap-2"
-                onClick={() => setTheme("dark")}
-              >
-                <Moon className="h-4 w-4" /> Dark
-              </Button>
-              <Button
-                variant={theme === "system" ? "default" : "outline"}
-                className="justify-start gap-2"
-                onClick={() => setTheme("system")}
-              >
-                <Monitor className="h-4 w-4" /> System
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* User Profile */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <User className="h-5 w-5" /> User Profile
-            </CardTitle>
-            <CardDescription>Update your personal information and profile picture.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6 text-center sm:text-left">
-              <div className="relative">
-                <Avatar className="h-20 w-20 border-2 border-slate-100 dark:border-slate-800">
-                  <AvatarImage src={isEditingProfile ? avatarPreview : (user?.avatar || "")} />
-                  <AvatarFallback className="text-xl">{(isEditingProfile ? name : user?.name)?.charAt(0) || "U"}</AvatarFallback>
-                </Avatar>
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  hidden
-                  accept="image/png, image/jpeg, image/gif"
-                  onChange={handleAvatarChange}
-                />
+      {/* Appearance */}
+      <Card>
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Sun className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+            Appearance
+          </CardTitle>
+          <CardDescription>
+            Choose how MediCare AI renders across your desktop and mobile view.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-lg">
+            {[
+              { value: "light" as const, label: "Light", icon: Sun },
+              { value: "dark" as const, label: "Dark", icon: Moon },
+              { value: "system" as const, label: "System", icon: Monitor },
+            ].map((opt) => {
+              const active = theme === opt.value;
+              return (
                 <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="absolute bottom-0 right-0 p-1.5 rounded-full bg-sky-600 text-white hover:bg-sky-700 transition-colors border-2 border-white dark:border-slate-950 shadow-sm"
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setTheme(opt.value)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-full px-4 py-2.5 text-sm font-medium cursor-pointer",
+                    active
+                      ? "ios-glass-base ios-glass-primary"
+                      : "ios-glass-base ios-glass-light"
+                  )}
                 >
-                  <Camera className="h-3.5 w-3.5" />
+                  <opt.icon className="h-4 w-4" />
+                  {opt.label}
                 </button>
-              </div>
-              <div className="space-y-1">
-                <TypographyH3 className="font-medium text-slate-900 dark:text-white text-base">Profile Photo</TypographyH3>
-                <TypographyP className="text-sm text-slate-500 dark:text-slate-400 not-first:mt-0">JPG, GIF or PNG. Max size 2MB.</TypographyP>
-              </div>
-            </div>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                {isEditingProfile && <Label htmlFor="name">Full Name</Label>}
-                <Input
-                  id="name"
-                  value={isEditingProfile ? name : (user?.name || "")}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={isEditingProfile ? "Your full name" : ""}
-                  disabled={!isEditingProfile}
-                  className={!isEditingProfile ? "border-transparent bg-transparent disabled:opacity-100 disabled:cursor-default px-0 shadow-none font-medium text-slate-900 dark:text-slate-100 dark:border-transparent dark:bg-transparent dark:disabled:opacity-100" : ""}
+      {/* Language Preference */}
+      <Card>
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Globe className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+            Assistant Language
+          </CardTitle>
+          <CardDescription>
+            Default language used by the AI Medical Assistant for responses and
+            voice dictation.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-w-2xl">
+            {SUPPORTED_LANGUAGES.map((lang) => {
+              const active = language === lang.code;
+              return (
+                <button
+                  key={lang.code}
+                  type="button"
+                  disabled={isSavingLang}
+                  onClick={() => handleLanguageSelect(lang.code)}
+                  className={cn(
+                    "rounded-full px-3.5 py-2.5 text-xs sm:text-sm font-medium cursor-pointer text-left",
+                    active
+                      ? "ios-glass-base ios-glass-primary"
+                      : "ios-glass-base ios-glass-light"
+                  )}
+                >
+                  {lang.label}
+                </button>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Account Profile Quick Edit */}
+      <Card>
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <UserIcon className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+            Account Identity
+          </CardTitle>
+          <CardDescription>
+            Update your display name, health bio, and avatar.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-5 space-y-5">
+          <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
+            <div className="relative">
+              <Avatar className="h-18 w-18 border border-[#CBD5E1] dark:border-slate-800">
+                <AvatarImage
+                  src={isEditingProfile ? avatarPreview : user?.avatar || ""}
                 />
-              </div>
-              <div className="space-y-2">
-                {isEditingProfile && <Label htmlFor="email">Email Address</Label>}
-                <Input
-                  id="email"
-                  type="email"
-                  value={user?.email || ""}
-                  placeholder={isEditingProfile ? "Your email address" : ""}
-                  disabled
-                  className={!isEditingProfile ? "border-transparent bg-transparent disabled:opacity-100 disabled:cursor-default px-0 shadow-none font-medium text-slate-900 dark:text-slate-100 dark:border-transparent dark:bg-transparent dark:disabled:opacity-100" : ""}
-                />
-              </div>
-              <div className="space-y-2 md:col-span-2">
-                {isEditingProfile && <Label htmlFor="bio">Bio</Label>}
-                <Input
-                  id="bio"
-                  value={isEditingProfile ? bio : (user?.bio || "")}
-                  onChange={(e) => setBio(e.target.value)}
-                  placeholder={isEditingProfile ? "A brief description about yourself or your medical history..." : ""}
-                  disabled={!isEditingProfile}
-                  className={!isEditingProfile ? "border-transparent bg-transparent disabled:opacity-100 disabled:cursor-default px-0 shadow-none font-medium text-slate-900 dark:text-slate-100 dark:border-transparent dark:bg-transparent dark:disabled:opacity-100" : ""}
-                />
-              </div>
+                <AvatarFallback className="text-lg font-semibold bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
+                  {initials}
+                </AvatarFallback>
+              </Avatar>
+              <input
+                type="file"
+                ref={fileInputRef}
+                hidden
+                accept="image/png, image/jpeg, image/gif"
+                onChange={handleAvatarChange}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Upload avatar"
+                className="ios-glass-base ios-glass-primary absolute bottom-0 right-0 p-1.5 rounded-full cursor-pointer"
+              >
+                <Camera className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="text-center sm:text-left">
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Profile Photo
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                JPG, PNG, or GIF up to 2 MB.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-name">Full Name</Label>
+              <Input
+                id="settings-name"
+                value={isEditingProfile ? name : user?.name || ""}
+                onChange={(e) => setName(e.target.value)}
+                disabled={!isEditingProfile}
+              />
             </div>
 
-            <div className="pt-2 flex flex-col sm:flex-row gap-3">
-              {!isEditingProfile ? (
-                <Button onClick={handleEditProfile}>Edit Profile</Button>
-              ) : (
-                <>
-                  <Button onClick={handleSaveProfile} className="bg-sky-600 hover:bg-sky-700 text-white">Save Profile Changes</Button>
-                  <Button variant="outline" onClick={handleCancelProfile}>Cancel</Button>
-                </>
-              )}
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-email">Email Address</Label>
+              <Input
+                id="settings-email"
+                type="email"
+                value={user?.email || ""}
+                disabled
+              />
             </div>
-          </CardContent>
-        </Card>
 
-        {/* Security */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="h-5 w-5" /> Security
-            </CardTitle>
-            <CardDescription>Update your password to keep your account secure.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid gap-4 max-w-md">
-              {!isEditingPassword ? (
-                <>
-                  <div className="space-y-2">
-                    <Input 
-                      id="password-display"
-                      type="password"
-                      value="••••••••"
-                      disabled
-                      className="border-transparent bg-transparent disabled:opacity-100 disabled:cursor-default px-0 shadow-none font-medium text-slate-900 dark:text-slate-100 dark:border-transparent dark:bg-transparent dark:disabled:opacity-100"
-                    />
-                  </div>
-                  <div className="pt-2">
-                    <Button onClick={() => setIsEditingPassword(true)}>Change Password</Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    <Label htmlFor="new-password">New Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="new-password"
-                        type={showNew ? "text" : "password"}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Enter new password"
-                        className="pr-10"
-                      />
-                      <button type="button" onClick={() => setShowNew(!showNew)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
-                        {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="confirm-password">Confirm New Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="confirm-password"
-                        type={showConfirm ? "text" : "password"}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Confirm new password"
-                        className="pr-10"
-                      />
-                      <button type="button" onClick={() => setShowConfirm(!showConfirm)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
-                        {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="pt-2 flex gap-3">
-                    <Button onClick={handleUpdatePassword} className="bg-sky-600 hover:bg-sky-700 text-white">Save Password Changes</Button>
-                    <Button variant="outline" onClick={handleCancelPassword}>Cancel</Button>
-                  </div>
-                </>
-              )}
+            <div className="space-y-1.5 md:col-span-2">
+              <Label htmlFor="settings-bio">Health Note / Bio</Label>
+              <Input
+                id="settings-bio"
+                value={isEditingProfile ? bio : user?.bio || ""}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Brief health note or personal preferences..."
+                disabled={!isEditingProfile}
+              />
             </div>
-          </CardContent>
-        </Card>
+          </div>
 
-        {/* Log Out */}
-        <Card className="border-red-200/50 dark:border-red-900/30">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
-              <LogOut className="h-5 w-5" /> Log Out
-            </CardTitle>
-            <CardDescription>Sign out of your MediCare AI account on this device.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button 
-              variant="destructive" 
-              onClick={logout}
-              className="bg-red-600 hover:bg-red-700 text-white dark:bg-red-950 dark:hover:bg-red-900 dark:text-red-200"
-            >
-              Log Out
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+          <div className="flex flex-wrap gap-2.5">
+            {!isEditingProfile ? (
+              <Button variant="outline" onClick={handleEditProfile}>
+                Edit Profile
+              </Button>
+            ) : (
+              <>
+                <Button onClick={handleSaveProfile}>Save Changes</Button>
+                <Button variant="outline" onClick={handleCancelProfile}>
+                  Cancel
+                </Button>
+              </>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Security */}
+      <Card>
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Shield className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
+            Security
+          </CardTitle>
+          <CardDescription>
+            Update your account password to keep your medical records secure.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-5">
+          {!isEditingPassword ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  Password
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Use a strong unique password with at least 8 characters.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                onClick={() => setIsEditingPassword(true)}
+              >
+                Change Password
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-4 max-w-md">
+              <div className="space-y-1.5">
+                <Label htmlFor="new-password">New Password</Label>
+                <div className="relative">
+                  <Input
+                    id="new-password"
+                    type={showNew ? "text" : "password"}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Enter new password"
+                    className="pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNew(!showNew)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showNew ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="confirm-password">Confirm New Password</Label>
+                <div className="relative">
+                  <Input
+                    id="confirm-password"
+                    type={showConfirm ? "text" : "password"}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirm(!showConfirm)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showConfirm ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex gap-2.5 pt-1">
+                <Button
+                  onClick={handleUpdatePassword}
+                  disabled={isUpdatingPassword}
+                >
+                  {isUpdatingPassword ? "Saving..." : "Update Password"}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setNewPassword("");
+                    setConfirmPassword("");
+                    setIsEditingPassword(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Sign out */}
+      <Card className="border-rose-200/80 dark:border-rose-900/40">
+        <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-400 flex items-center gap-2">
+              <LogOut className="h-4 w-4" />
+              Sign Out
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              End your authenticated session on this browser.
+            </p>
+          </div>
+          <Button variant="destructive" size="sm" onClick={logout}>
+            Sign Out
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { ReportDetails } from "@/components/reports/ReportDetails";
 
 export default function Page() {
-  redirect("/reports");
+  return <ReportDetails />;
 }

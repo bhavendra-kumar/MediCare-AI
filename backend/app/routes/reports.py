@@ -7,7 +7,8 @@ import os
 import shutil
 
 from app.services.vision_service import (
-    extract_text_from_image
+    extract_text_from_image,
+    extract_text_from_image_bytes,
 )
 from app.services.report_analysis_service import (
     analyze_medical_report
@@ -58,6 +59,21 @@ async def analyze_report(
         # 2. Extract text
         if file.filename.lower().endswith('.pdf'):
             extracted_text = extract_pdf_text(file_path)
+            if not extracted_text or not extracted_text.strip():
+                # Fallback for scanned/image-only PDFs using PyMuPDF -> Gemini Vision OCR
+                try:
+                    import fitz
+
+                    doc = fitz.open(file_path)
+                    page_texts = []
+                    for page in doc[:5]:
+                        pix = page.get_pixmap(dpi=150)
+                        txt = extract_text_from_image_bytes(pix.tobytes("png"), mime_type="image/png")
+                        if txt:
+                            page_texts.append(txt)
+                    extracted_text = "\n\n".join(page_texts)
+                except Exception as pdf_ocr_err:
+                    print(f"Scanned PDF OCR fallback notice: {pdf_ocr_err}")
         else:
             extracted_text = extract_text_from_image(file_path)
 

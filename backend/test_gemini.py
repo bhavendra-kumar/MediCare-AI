@@ -1,18 +1,16 @@
-import google.generativeai as genai
-import os
-from dotenv import load_dotenv
+from app.config.settings import get_gemini_api_key
+from app.services.gemini_service import generate_text, get_model_chain
 
-load_dotenv()
 
-api_key = os.getenv("GEMINI_API_KEY")
-print(f"Using API Key: {api_key}")
+def main() -> None:
+    api_key = get_gemini_api_key()
+    print(f"GEMINI_API_KEY configured: {bool(api_key)} (length={len(api_key)})")
+    print(f"Model chain: {get_model_chain()}")
 
-genai.configure(api_key=api_key, transport="rest")
-model = genai.GenerativeModel("gemini-3-flash-preview")
+    print("Testing Gemini Interactions API via generate_text...")
+    response = generate_text("Reply with a short confirmation that MediCare AI Gemini integration works.")
+    print(f"Response: {response}")
 
-try:
-    print("Testing generate_content...")
-    response = model.generate_content("Hello, this is a test.")
-    print(f"Response: {response.text}")
-except Exception as e:
-    print(f"Error calling generate_content: {e}")
+
+if __name__ == "__main__":
+    main()

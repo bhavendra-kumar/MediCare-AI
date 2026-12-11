@@ -1,28 +1,34 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "motion/react";
 import {
-  FileText,
-  ScanLine,
-  Calendar,
-  Settings,
+  Activity,
   ArrowRight,
-  Sparkles,
-  Shield,
-  Lock,
-  MessageSquare,
-  Bell,
+  Calendar,
   CheckCircle2,
   Clock,
-  Video,
+  FileText,
+  LineChart,
+  Plus,
+  ScanLine,
+  ShieldCheck,
   Trash2,
+  Upload,
+  Video,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { TypographyH1, TypographyH3, TypographyP } from "@/components/ui/typography";
 import api from "@/services/api";
+import { useAuth } from "@/context/AuthContext";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  extractIndicatorsFromAnalysis,
+  formatClinicalDate,
+  getTimeGreeting,
+  stripMarkdownPreview,
+} from "@/lib/clinical";
 
 interface Appointment {
   _id?: string;
@@ -31,341 +37,700 @@ interface Appointment {
   time: string;
 }
 
+interface Report {
+  filename: string;
+  file_url: string;
+  analysis: string;
+  created_at: string;
+}
+
+interface TimelineEvent {
+  type: "report" | "skin" | "appointment" | string;
+  title: string;
+  date: string;
+}
+
+interface DashboardSummary {
+  health_score: number;
+  reports_count: number;
+  appointments_count: number;
+  skin_analysis_count: number;
+  timeline: TimelineEvent[];
+}
+
+interface HealthInsightsSummary {
+  score: number;
+  status: string;
+  recommendations: string[];
+}
+
+function SemiCircularGauge({
+  score,
+  statusLabel,
+}: {
+  score: number | null;
+  statusLabel: string;
+}) {
+  const pct = score !== null ? Math.min(100, Math.max(0, score)) : 0;
+  const radius = 58;
+  const arcLength = Math.PI * radius;
+  const dashOffset = arcLength - (pct / 100) * arcLength;
+
+  return (
+    <div className="flex flex-col items-center">
+      <div className="relative w-44 h-24 flex items-end justify-center">
+        <svg
+          viewBox="0 0 150 86"
+          className="w-full h-full overflow-visible"
+          aria-hidden="true"
+        >
+          {/* Outer Track */}
+          <path
+            d="M 17 75 A 58 58 0 0 1 133 75"
+            fill="none"
+            stroke="#E6E8EC"
+            strokeWidth="10"
+            strokeLinecap="round"
+            className="dark:stroke-slate-800"
+          />
+          {/* Inner Subtle Lavender-Blue Accent Arc */}
+          <path
+            d="M 29 75 A 46 46 0 0 1 121 75"
+            fill="none"
+            stroke="#C7D2FE"
+            strokeWidth="6"
+            strokeLinecap="round"
+            className="dark:stroke-indigo-900/60"
+          />
+          {/* Active Emerald Progress Arc */}
+          <path
+            d="M 17 75 A 58 58 0 0 1 133 75"
+            fill="none"
+            stroke="#10B981"
+            strokeWidth="10"
+            strokeLinecap="round"
+            strokeDasharray={arcLength}
+            strokeDashoffset={score !== null ? dashOffset : arcLength}
+            className="transition-all duration-700 ease-out"
+          />
+        </svg>
+
+        <div className="absolute bottom-1 flex flex-col items-center text-center">
+          <span className="font-display text-[32px] leading-none font-bold text-[#111827] dark:text-white tabular-nums">
+            {score !== null ? score : "—"}
+          </span>
+          <span className="mt-1 text-[11px] font-medium text-[#10B981] dark:text-emerald-400">
+            {statusLabel}
+          </span>
+        </div>
+      </div>
+
+      {/* Mini Sparkline Trend */}
+      <svg
+        viewBox="0 0 180 28"
+        className="w-full h-7 mt-2"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#10B981" stopOpacity="0.2" />
+            <stop offset="100%" stopColor="#10B981" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M 0 24 Q 25 22 45 18 T 90 14 T 135 8 T 180 6 L 180 28 L 0 28 Z"
+          fill="url(#sparkFill)"
+        />
+        <path
+          d="M 0 24 Q 25 22 45 18 T 90 14 T 135 8 T 180 6"
+          fill="none"
+          stroke="#10B981"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+  );
+}
+
 export function Dashboard() {
   const router = useRouter();
+  const { user } = useAuth();
+
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [insights, setInsights] = useState<HealthInsightsSummary | null>(null);
+  const [reports, setReports] = useState<Report[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [skinCount, setSkinCount] = useState<number>(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [deletingAptId, setDeletingAptId] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchAppointments = async () => {
-      try {
-        const res = await api.get("/appointments/");
-        if (res.data?.success) {
-          setAppointments(res.data.data);
-        }
-      } catch (err) {
-        console.error("Failed to fetch appointments", err);
+    let active = true;
+
+    const loadDashboard = async () => {
+      const [scoreRes, reportsRes, aptRes, insightsRes, skinRes] =
+        await Promise.allSettled([
+          api.get("/dashboard/health-score"),
+          api.get("/reports/history?page=1&limit=4"),
+          api.get("/appointments/"),
+          api.get("/health-insights/"),
+          api.get("/skin/history"),
+        ]);
+
+      if (!active) return;
+
+      if (scoreRes.status === "fulfilled" && scoreRes.value.data?.success) {
+        setSummary(scoreRes.value.data.data);
       }
+      if (reportsRes.status === "fulfilled" && reportsRes.value.data?.success) {
+        setReports(reportsRes.value.data.data ?? []);
+      }
+      if (aptRes.status === "fulfilled" && aptRes.value.data?.success) {
+        setAppointments(aptRes.value.data.data ?? []);
+      }
+      if (
+        insightsRes.status === "fulfilled" &&
+        insightsRes.value.data?.success
+      ) {
+        setInsights(insightsRes.value.data.data);
+      }
+      if (skinRes.status === "fulfilled" && skinRes.value.data?.success) {
+        setSkinCount((skinRes.value.data.data ?? []).length);
+      }
+
+      setIsLoading(false);
     };
-    fetchAppointments();
+
+    loadDashboard();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleDeleteAppointment = async (appointmentId: string) => {
+    setDeletingAptId(appointmentId);
     try {
       const res = await api.delete(`/appointments/${appointmentId}`);
       if (res.data?.success) {
-        toast.success("Appointment deleted successfully");
-        setAppointments((prev) => prev.filter((a) => a._id !== appointmentId));
+        toast.success("Appointment cancelled");
+        setAppointments((prev) =>
+          prev.filter((a) => a._id !== appointmentId)
+        );
+        setSummary((prev) =>
+          prev
+            ? {
+                ...prev,
+                appointments_count: Math.max(0, prev.appointments_count - 1),
+              }
+            : prev
+        );
       } else {
-        toast.error(res.data?.message || "Failed to delete appointment");
+        toast.error(res.data?.message || "Failed to cancel appointment");
       }
-    } catch (err) {
-      console.error("Failed to delete appointment", err);
-      toast.error("Failed to delete appointment");
+    } catch {
+      toast.error("Failed to cancel appointment");
+    } finally {
+      setDeletingAptId(null);
     }
   };
 
+  const rawFirst = user?.name?.trim().split(" ")[0] || "there";
+  const firstName =
+    rawFirst === "there"
+      ? "there"
+      : rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1);
+
+  const todayLabel = new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+
+  const healthScore = summary?.health_score ?? insights?.score ?? null;
+  const totalReports = summary?.reports_count ?? reports.length;
+  const totalAppointments = summary?.appointments_count ?? appointments.length;
+  const totalSkinChecks = summary?.skin_analysis_count ?? skinCount;
+
+  const gaugeStatusLabel =
+    healthScore === null
+      ? "Calculating"
+      : healthScore >= 85
+      ? "Optimal Baseline"
+      : healthScore >= 70
+      ? "Good"
+      : "Needs Review";
+
+  const recommendations = insights?.recommendations ?? [];
 
   return (
-    <div className="space-y-6 w-full max-w-[1300px] mx-auto pb-12">
-      {/* Hero Section */}
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="relative overflow-hidden rounded-2xl sm:rounded-4xl bg-[#101427] text-white shadow-2xl min-h-[400px] p-6 sm:p-8 lg:p-14 flex items-center"
-      >
-        <div className="absolute inset-0 bg-linear-to-tr from-blue-900/30 to-transparent"></div>
-        <div className="absolute -right-24 bottom-0 w-[600px] h-[600px] rounded-full bg-blue-600/10 blur-[100px] pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col lg:flex-row md:items-center justify-between w-full h-full gap-10">
-          <div className="max-w-xl xl:max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 mb-6 sm:mb-8 rounded-lg bg-white/5 border border-white/10 text-[10px] sm:text-xs font-semibold tracking-wide text-white drop-shadow">
-              <Sparkles className="w-3.5 h-3.5" /> Next-Generation Healthcare
-            </div>
-            <TypographyH1 className="text-4xl sm:text-5xl lg:text-[4rem] font-extrabold tracking-tight mb-4 sm:mb-6 leading-[1.1]">
-              Welcome to <br className="hidden sm:block" />
-              <span className="text-transparent bg-clip-text bg-linear-to-r from-blue-400 to-sky-400">
-                MediCare AI
-              </span>
-            </TypographyH1>
-            <TypographyP className="text-sm sm:text-base lg:text-lg text-slate-300 font-normal max-w-[500px] leading-relaxed">
-              Your comprehensive, intelligent medical assistant. Save time with instant online appointments, decode complex medical reports, and diagnose skin conditions—all in one seamless platform.
-            </TypographyP>
-          </div>
-
-          <div className="relative hidden lg:flex items-center justify-center flex-1 h-full min-h-[350px]">
-            <div className="relative w-full h-[400px] flex items-center justify-center -translate-x-10 mt-10">
-              <div className="absolute bottom-0 w-[280px] h-[70px] rounded-[100%] border-[3px] border-blue-500/80 shadow-[0_0_50px_rgba(59,130,246,0.6)] bg-blue-500/10"></div>
-              <div className="absolute bottom-[-15px] w-[350px] h-[90px] rounded-[100%] border border-blue-500/30"></div>
-              <div className="relative z-10 w-28 h-28 -translate-y-8 flex items-center justify-center animate-[pulse_4s_infinite]">
-                <Shield className="w-28 h-28 text-white filter drop-shadow-[0_0_20px_rgba(255,255,255,0.8)]" />
-                <div className="absolute text-blue-600 font-black text-4xl mt-[-4px]">+</div>
-              </div>
-            </div>
-          </div>
+    <div className="space-y-6 pb-8">
+      {/* Welcome & Action Row */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-[28px] sm:text-3xl font-bold tracking-tight text-[#111827] dark:text-slate-50 leading-tight">
+            {getTimeGreeting()}, {firstName}
+          </h1>
+          <p className="mt-1 text-[13px] sm:text-sm text-[#64748B] dark:text-slate-400">
+            {todayLabel} • Personal Health Workspace
+          </p>
         </div>
-      </motion.div>
 
-      {/* Bento Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 px-1 py-4">
-        {/* AI Chat Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.1 }}
-          className="md:col-span-12 xl:col-span-7"
-        >
-          <div
-            onClick={() => router.push("/chat")}
-            className="relative h-full min-h-[250px] sm:min-h-[300px] overflow-hidden rounded-2xl bg-linear-to-br from-white to-purple-50/40 border border-slate-200 p-6 sm:p-8 md:p-10 shadow-md shadow-slate-200/60 transition-all hover:shadow-lg hover:-translate-y-1 cursor-pointer group dark:bg-slate-900 dark:border-slate-800 dark:from-slate-900 dark:to-indigo-950/30 dark:shadow-none"
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <Link
+            href="/reports"
+            className="ios-glass-base ios-glass-primary px-5 py-2.5 rounded-full text-sm font-semibold inline-flex items-center gap-2"
           >
-            <div className="relative z-10 w-full md:w-[55%] h-full flex flex-col justify-between items-start">
-              <div className="w-full">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 mb-4 sm:mb-5 rounded-md bg-purple-100/80 text-purple-700 text-[10px] font-bold uppercase tracking-wider dark:bg-purple-900/30 dark:text-purple-300">
-                  <Sparkles className="w-3.5 h-3.5" /> RECOMMENDED
-                </div>
-                <TypographyH3 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 dark:text-white mb-2 sm:mb-3">AI Chat Assistant</TypographyH3>
-                <TypographyP className="text-slate-500 text-sm sm:text-[15px] leading-relaxed mb-5 sm:mb-6 dark:text-slate-400 font-medium">
-                  Get instant, personalized answers to your medical queries. Our advanced AI is available 24/7 to provide guidance, analyze symptoms, and offer health tips.
-                </TypographyP>
-              </div>
-              <Button className="bg-linear-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 border-0 text-white rounded-full px-5 py-5 font-semibold text-sm shadow-md transition-all group-hover:scale-105">
-                <MessageSquare className="mr-2 w-4 h-4" /> Start a Consultation <ArrowRight className="ml-2 w-4 h-4" />
-              </Button>
-            </div>
-            <div className="absolute right-0 bottom-0 top-0 w-[45%] hidden lg:flex items-center justify-center p-6">
-              <div className="relative w-48 h-48 drop-shadow-2xl translate-x-4">
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-32 h-20 bg-slate-100 rounded-b-[3rem] rounded-t-3xl shadow-xl border-b-4 border-slate-200 z-10 dark:bg-slate-800 dark:border-slate-700">
-                  <div className="absolute top-4 left-4 right-4 h-12 bg-slate-900 rounded-xl flex items-center justify-center gap-4 shadow-inner">
-                    <div className="w-3 h-2 bg-sky-400 rounded-full animate-pulse shadow-[0_0_10px_#38bdf8]"></div>
-                    <div className="flex gap-1 animate-pulse"><div className="w-1.5 h-1.5 bg-sky-400 rounded-full"></div><div className="w-1.5 h-1.5 bg-sky-400 rounded-full"></div></div>
-                    <div className="w-3 h-2 bg-sky-400 rounded-full animate-pulse shadow-[0_0_10px_#38bdf8]"></div>
-                  </div>
-                </div>
-                <div className="absolute top-[88px] left-1/2 -translate-x-1/2 w-1.5 h-8 bg-slate-300 z-0 flex flex-col items-center">
-                  <div className="w-3 h-3 bg-purple-400 rounded-full -mt-2 animate-pulse shadow-[0_0_10px_#c084fc]"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Analyze Reports Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.2 }}
-          className="md:col-span-12 xl:col-span-5"
-        >
-          <div
-            onClick={() => router.push("/reports")}
-            className="relative h-full min-h-[250px] sm:min-h-[300px] overflow-hidden rounded-2xl bg-linear-to-br from-white to-sky-50/40 border border-slate-200 p-6 sm:p-8 shadow-md shadow-slate-200/60 transition-all hover:shadow-lg hover:-translate-y-1 cursor-pointer flex flex-col justify-between dark:bg-slate-900 dark:border-slate-800 dark:from-slate-900 dark:to-sky-950/20 dark:shadow-none group"
+            <Plus className="h-4 w-4" />
+            <span>Upload Lab Report</span>
+          </Link>
+          <Link
+            href="/chat"
+            className="ios-glass-base ios-glass-light px-5 py-2.5 rounded-full text-sm font-medium inline-flex items-center justify-center"
           >
-            <div className="relative z-10 w-full md:w-[60%] xl:w-[55%]">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 bg-blue-100/80 text-blue-600 rounded-xl flex flex-col items-center justify-center mb-4 sm:mb-5 shadow-sm dark:bg-blue-900/40 dark:text-blue-400">
-                <FileText className="w-5 h-5" />
-              </div>
-              <TypographyH3 className="text-lg sm:text-xl font-extrabold text-slate-900 mb-2 dark:text-white">Analyze Reports</TypographyH3>
-              <TypographyP className="text-slate-500 text-[13px] leading-relaxed mb-4 sm:mb-6 font-medium dark:text-slate-400">
-                Upload your lab results and get them simplified into clear, actionable insights using AI.
-              </TypographyP>
-            </div>
-            <button className="relative z-10 w-10 h-10 rounded-full border border-slate-200 bg-white shadow-sm flex items-center justify-center text-blue-600 transition-colors group-hover:bg-blue-50 dark:bg-slate-800 dark:border-slate-700 dark:group-hover:bg-slate-700">
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <div className="absolute right-[-10%] top-1/2 -translate-y-1/2 w-[55%] pointer-events-none drop-shadow-xl transform group-hover:scale-105 transition-transform duration-500 hidden sm:block">
-              <div className="w-[180px] h-[220px] bg-white rounded-xl border border-slate-100 shadow-xl relative overflow-hidden dark:bg-slate-800 dark:border-slate-700">
-                <div className="absolute top-0 right-0 border-l-30 border-b-30 border-l-slate-100 border-b-white bg-slate-200 dark:border-b-slate-800 dark:border-l-slate-700 dark:bg-slate-600"></div>
-                <div className="p-4 pt-6 flex flex-col space-y-4">
-                  <div className="w-10 h-10 rounded-full border-[6px] border-blue-400 border-r-slate-100"></div>
-                  <div className="space-y-2">
-                    <div className="w-full h-2 bg-slate-100 rounded-full dark:bg-slate-700"></div>
-                    <div className="w-4/5 h-2 bg-slate-100 rounded-full dark:bg-slate-700"></div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full dark:bg-slate-700"></div>
-                  </div>
-                </div>
-                <div className="absolute bottom-3 right-3 bg-blue-100 text-blue-600 text-[9px] font-bold px-2 py-1 rounded-md flex items-center gap-1 dark:bg-blue-900/50 dark:text-blue-300">
-                  <Sparkles className="w-2.5 h-2.5" /> AI Analysis
-                </div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Skin Analysis Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.3 }}
-          className="col-span-1 md:col-span-6 xl:col-span-4"
-        >
-          <div
-            onClick={() => router.push("/skin-analysis")}
-            className="relative h-full overflow-hidden rounded-2xl bg-linear-to-br from-white to-emerald-50/40 border border-slate-200 p-6 sm:p-8 shadow-md shadow-slate-200/60 transition-all hover:shadow-lg hover:-translate-y-1 cursor-pointer flex flex-col justify-between min-h-[250px] sm:min-h-[300px] group dark:bg-slate-900 dark:border-slate-800 dark:from-slate-900 dark:to-emerald-950/20 dark:shadow-none"
-          >
-            <div className="relative z-10 w-full sm:w-[60%] lg:w-[60%] xl:w-[60%]">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100/80 text-emerald-600 rounded-xl flex flex-col items-center justify-center mb-4 sm:mb-5 shadow-sm dark:bg-emerald-900/40 dark:text-emerald-400">
-                <ScanLine className="w-5 h-5" />
-              </div>
-              <TypographyH3 className="text-lg sm:text-xl font-extrabold text-slate-900 mb-2 dark:text-white">Skin Analysis</TypographyH3>
-              <TypographyP className="text-slate-500 text-[13px] leading-relaxed mb-4 sm:mb-6 font-medium dark:text-slate-400">
-                Analyze skin conditions instantly with our visual recognition system for immediate insights.
-              </TypographyP>
-            </div>
-            <button className="relative z-20 w-10 h-10 rounded-full border border-slate-200 bg-white shadow-sm flex items-center justify-center text-emerald-600 transition-colors group-hover:bg-emerald-50 dark:bg-slate-800 dark:border-slate-700 dark:group-hover:bg-slate-700">
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <div className="absolute -right-4 -bottom-4 w-36 h-36 opacity-100 drop-shadow-xl transform group-hover:scale-105 transition-transform duration-500 hidden sm:block">
-              <div className="w-full h-full bg-white rounded-xl border border-slate-100 overflow-hidden shadow-sm dark:bg-slate-800 dark:border-slate-700 flex flex-col p-4 rotate-6">
-                <div className="w-full h-full border-[1.5px] border-emerald-500/30 border-dashed rounded-lg flex flex-col items-center justify-center gap-3 relative">
-                  <div className="absolute inset-0 overflow-hidden rounded-lg">
-                    <div className="w-full h-0.5 bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse mt-4"></div>
-                  </div>
-                  <ScanLine className="w-8 h-8 text-emerald-400/80" />
-                  <div className="w-12 h-1.5 bg-emerald-100 rounded-full dark:bg-emerald-900/50"></div>
-                </div>
-              </div>
-              <div className="absolute -bottom-2 -left-2 bg-emerald-100 border border-emerald-200 text-emerald-600 rounded-full p-2 shadow-lg dark:bg-emerald-900 dark:border-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-4 h-4" />
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Appointments Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.4 }}
-          className="col-span-1 md:col-span-6 xl:col-span-4"
-        >
-          <div
-            onClick={() => router.push("/appointments")}
-            className="relative h-full overflow-hidden rounded-2xl bg-linear-to-br from-white to-orange-50/40 border border-slate-200 p-6 sm:p-8 shadow-md shadow-slate-200/60 transition-all hover:shadow-lg hover:-translate-y-1 cursor-pointer flex flex-col justify-between min-h-[250px] sm:min-h-[300px] group dark:bg-slate-900 dark:border-slate-800 dark:from-slate-900 dark:to-orange-950/20 dark:shadow-none"
-          >
-            <div className="relative z-10 w-full md:w-[60%]">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 bg-orange-100/80 text-orange-600 rounded-xl flex items-center justify-center mb-4 sm:mb-5 shadow-sm dark:bg-orange-900/40 dark:text-orange-400">
-                <Calendar className="w-5 h-5" />
-              </div>
-              <TypographyH3 className="text-lg sm:text-xl font-extrabold text-slate-900 mb-2 dark:text-white">Appointments</TypographyH3>
-              <TypographyP className="text-slate-500 text-[13px] leading-relaxed mb-4 sm:mb-6 font-medium dark:text-slate-400">
-                Schedule, manage, and receive reminders for your upcoming doctor appointments.
-              </TypographyP>
-            </div>
-            <button className="relative z-20 w-10 h-10 rounded-full border border-slate-200 bg-white shadow-sm flex items-center justify-center text-orange-600 transition-colors group-hover:bg-orange-50 dark:bg-slate-800 dark:border-slate-700 dark:group-hover:bg-slate-700">
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <div className="absolute -right-4 -bottom-6 w-36 h-36 opacity-100 drop-shadow-xl transform group-hover:scale-105 transition-transform duration-500 hidden sm:block">
-              <div className="w-full h-full bg-white rounded-xl border border-slate-100 overflow-hidden shadow-sm dark:bg-slate-800 dark:border-slate-700 flex flex-col rotate-[-4deg]">
-                <div className="bg-orange-400 h-8 flex items-center px-4 justify-between">
-                  <div className="flex gap-1">
-                    <div className="w-1.5 h-1.5 bg-white/50 rounded-full"></div>
-                    <div className="w-1.5 h-1.5 bg-white/50 rounded-full"></div>
-                  </div>
-                </div>
-                <div className="p-3 pb-4 grid grid-cols-4 gap-1.5 flex-1 w-full bg-slate-50 dark:bg-slate-900">
-                  {[...Array(11)].map((_, i) => (
-                    <div key={i} className={`w-full aspect-square rounded-[3px] shadow-sm ${i === 6 ? "bg-orange-400" : "bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700"}`}></div>
-                  ))}
-                  <div className="w-full aspect-square rounded-[3px] bg-orange-100 flex items-center justify-center border border-orange-200 dark:bg-orange-900/30 dark:border-orange-800 pointer-events-none">
-                    <CheckCircle2 className="w-3 h-3 text-orange-600 dark:text-orange-400" />
-                  </div>
-                </div>
-              </div>
-              <div className="absolute -bottom-1 -right-2 bg-orange-100 border border-orange-200 text-orange-600 rounded-full p-2 shadow-lg dark:bg-orange-900 dark:border-orange-700 dark:text-orange-400">
-                <Bell className="w-5 h-5 fill-current" />
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Settings Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.5 }}
-          className="col-span-1 md:col-span-6 xl:col-span-4"
-        >
-          <div
-            onClick={() => router.push("/settings")}
-            className="relative h-full overflow-hidden rounded-2xl bg-linear-to-br from-white to-purple-50/40 border border-slate-200 p-6 sm:p-8 shadow-md shadow-slate-200/60 transition-all hover:shadow-lg hover:-translate-y-1 cursor-pointer flex flex-col justify-between min-h-[250px] sm:min-h-[300px] group dark:bg-slate-900 dark:border-slate-800 dark:from-slate-900 dark:to-purple-950/20 dark:shadow-none"
-          >
-            <div className="relative z-10 w-full md:w-[60%]">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 bg-purple-100/80 text-purple-600 rounded-xl flex items-center justify-center mb-4 sm:mb-5 shadow-sm dark:bg-purple-900/40 dark:text-purple-400">
-                <Settings className="w-5 h-5" />
-              </div>
-              <TypographyH3 className="text-lg sm:text-xl font-extrabold text-slate-900 mb-2 dark:text-white">Settings</TypographyH3>
-              <TypographyP className="text-slate-500 text-[13px] leading-relaxed mb-4 sm:mb-6 font-medium dark:text-slate-400">
-                Manage your account preferences and application configuration securely.
-              </TypographyP>
-            </div>
-            <button className="relative z-10 w-10 h-10 rounded-full border border-slate-200 bg-white shadow-sm flex items-center justify-center text-purple-600 transition-colors group-hover:bg-purple-50 dark:bg-slate-800 dark:border-slate-700 dark:group-hover:bg-slate-700">
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <div className="absolute -right-4 -bottom-6 w-36 h-36 items-center justify-center drop-shadow-2xl opacity-90 transform group-hover:scale-105 transition-transform duration-500 hidden sm:flex">
-              <Shield className="w-24 h-24 text-purple-400 fill-purple-100 absolute drop-shadow-lg dark:fill-purple-900/50" />
-              <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center z-10 shadow-inner dark:bg-slate-800">
-                <Lock className="w-5 h-5 text-purple-500" />
-              </div>
-            </div>
-          </div>
-        </motion.div>
+            Ask AI Assistant
+          </Link>
+        </div>
       </div>
 
-      {/* Upcoming Appointments Section */}
-      {appointments.length > 0 && (
-        <div className="px-1 py-4">
-          <div className="flex items-center justify-between mb-4">
-            <TypographyH3 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Calendar className="w-6 h-6 text-blue-500" /> Upcoming Appointments
-            </TypographyH3>
-            <Button variant="outline" size="sm" onClick={() => router.push("/appointments")}>
-              View All
-            </Button>
+      {/* Row 1 — 4-Column Bento Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+        {/* 1. Health Readiness Score */}
+        <Link
+          href="/health-insights"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between"
+        >
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+              Health Readiness Score
+            </h3>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {appointments.slice(0, 3).map((apt, idx) => (
-              <motion.div
-                key={idx}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.3, delay: idx * 0.1 }}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex items-start justify-between"
+          {isLoading ? (
+            <Skeleton className="h-28 w-full my-2" />
+          ) : (
+            <SemiCircularGauge
+              score={healthScore}
+              statusLabel={gaugeStatusLabel}
+            />
+          )}
+        </Link>
+
+        {/* 2. Medical Reports */}
+        <Link
+          href="/reports"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
+            <FileText className="h-4.5 w-4.5" />
+          </div>
+
+          <div>
+            <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+              Medical Reports
+            </h3>
+            {isLoading ? (
+              <Skeleton className="h-9 w-16 mt-1.5" />
+            ) : (
+              <p className="mt-1 font-display text-[32px] leading-tight font-bold text-[#111827] dark:text-white tabular-nums">
+                ({totalReports})
+              </p>
+            )}
+            <p className="mt-1.5 text-[13px] text-[#64748B] dark:text-slate-400 leading-snug">
+              {reports[0]
+                ? `Latest report: ${formatClinicalDate(reports[0].created_at)}`
+                : "Upload PDF or lab scan to track biomarkers."}
+            </p>
+          </div>
+        </Link>
+
+        {/* 3. Scheduled Visits */}
+        <Link
+          href="/appointments"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
+            <Calendar className="h-4.5 w-4.5" />
+          </div>
+
+          <div>
+            <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+              Scheduled Visits
+            </h3>
+            {isLoading ? (
+              <Skeleton className="h-9 w-16 mt-1.5" />
+            ) : (
+              <p className="mt-1 font-display text-[32px] leading-tight font-bold text-[#111827] dark:text-white tabular-nums">
+                ({totalAppointments})
+              </p>
+            )}
+            <p className="mt-1.5 text-[13px] text-[#64748B] dark:text-slate-400 leading-snug truncate">
+              {appointments[0]
+                ? `Next: ${appointments[0].doctor}`
+                : "No upcoming clinical consultations."}
+            </p>
+          </div>
+        </Link>
+
+        {/* 4. Skin Assessments */}
+        <Link
+          href="/skin-analysis"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
+            <ScanLine className="h-4.5 w-4.5" />
+          </div>
+
+          <div>
+            <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+              Skin Assessments
+            </h3>
+            {isLoading ? (
+              <Skeleton className="h-9 w-16 mt-1.5" />
+            ) : (
+              <p className="mt-1 font-display text-[32px] leading-tight font-bold text-[#111827] dark:text-white tabular-nums">
+                ({totalSkinChecks})
+              </p>
+            )}
+            <p className="mt-1.5 text-[13px] text-[#64748B] dark:text-slate-400 leading-snug">
+              {totalSkinChecks > 0
+                ? "Preliminary visual screening history saved."
+                : "Run a preliminary AI photo screening."}
+            </p>
+          </div>
+        </Link>
+      </div>
+
+      {/* Row 2 — Quick Care Actions */}
+      <div className="dashboard-card p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+            Quick Care Actions
+          </h3>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {[
+            {
+              label: "Upload Lab PDF",
+              href: "/reports",
+              icon: FileText,
+            },
+            {
+              label: "AI Skin Scan",
+              href: "/skin-analysis",
+              icon: ScanLine,
+            },
+            {
+              label: "Book Consultation",
+              href: "/appointments",
+              icon: Calendar,
+            },
+          ].map((action) => (
+            <Link
+              key={action.href}
+              href={action.href}
+              className="ios-glass-row group flex items-center justify-between rounded-xl px-4 py-3.5"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                  <action.icon className="h-4 w-4" />
+                </div>
+                <span className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                  {action.label}
+                </span>
+              </div>
+              <span className="ios-glass-light rounded-full px-3 py-1 text-xs font-semibold inline-flex items-center gap-1 shrink-0 group-hover:text-[#2563EB]">
+                Start{" "}
+                <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+              </span>
+            </Link>
+          ))}
+        </div>
+      </div>
+
+      {/* Row 3 — Clinical Records, Consultations & Preventive Insights */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left 7 cols: Recent Medical Reports + Upcoming Appointments */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Recent Medical Reports */}
+          <div className="dashboard-card p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+                  Recent Medical Reports
+                </h3>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                  Analyzed lab results and AI-extracted markers
+                </p>
+              </div>
+              <Link
+                href="/reports"
+                className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
               >
-                <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300 text-xs font-bold px-2 py-1 rounded-md flex items-center gap-1">
-                      <Video className="w-3 h-3" /> Online
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400 text-xs font-semibold flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> {apt.time}
-                    </span>
+                <span>View all</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+
+            {isLoading ? (
+              <div className="space-y-3">
+                <Skeleton className="h-16 w-full" />
+                <Skeleton className="h-16 w-full" />
+              </div>
+            ) : reports.length === 0 ? (
+              <div className="dashboard-inner-box p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#4F46E5]">
+                    <FileText className="h-4 w-4" />
                   </div>
-                  <h4 className="text-lg font-bold text-slate-900 dark:text-white mb-1">{apt.doctor}</h4>
-                  <p className="text-sm font-medium text-slate-500 dark:text-slate-400">{apt.date}</p>
+                  <div>
+                    <p className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+                      No medical reports uploaded yet
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                      Upload a PDF or image lab panel to highlight normal and
+                      flagged values.
+                    </p>
+                  </div>
                 </div>
-                <div className="flex flex-col items-center gap-2">
-                  <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
-                    <Calendar className="w-5 h-5" />
-                  </div>
-                  {apt._id && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteAppointment(apt._id!);
-                      }}
-                      className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-full transition-colors"
-                      title="Delete appointment"
+                <Link
+                  href="/reports"
+                  className="ios-glass-base ios-glass-primary rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload Report</span>
+                </Link>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {reports.slice(0, 3).map((report, idx) => {
+                  const indicators = extractIndicatorsFromAnalysis(
+                    report.analysis
+                  );
+                  const flaggedCount = indicators.filter(
+                    (i) => i.status === "abnormal"
+                  ).length;
+
+                  return (
+                    <div
+                      key={`${report.filename}-${idx}`}
+                      className="dashboard-inner-box p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4F46E5]">
+                          <FileText className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+                              {report.filename}
+                            </p>
+                            <Badge variant="success">Analyzed</Badge>
+                            {flaggedCount > 0 && (
+                              <Badge variant="warning">
+                                {flaggedCount} Flagged
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400 line-clamp-1">
+                            {stripMarkdownPreview(report.analysis)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 pl-12 sm:pl-0">
+                        <span className="text-xs text-[#64748B] tabular-nums">
+                          {formatClinicalDate(report.created_at)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            router.push(
+                              `/reports/${encodeURIComponent(report.filename)}`
+                            )
+                          }
+                          className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
+                        >
+                          Review
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Upcoming Appointments */}
+          <div className="dashboard-card p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+                  Upcoming Appointments
+                </h3>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                  Scheduled online doctor consultations
+                </p>
+              </div>
+              <Link
+                href="/appointments"
+                className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Schedule</span>
+              </Link>
+            </div>
+
+            {isLoading ? (
+              <Skeleton className="h-16 w-full" />
+            ) : appointments.length === 0 ? (
+              <div className="dashboard-inner-box p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#4F46E5]">
+                    <Calendar className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+                      No consultations scheduled
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
+                      Choose a specialist and preferred language to book a
+                      visit.
+                    </p>
+                  </div>
                 </div>
-              </motion.div>
-            ))}
+                <Link
+                  href="/appointments"
+                  className="ios-glass-base ios-glass-light rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center shrink-0"
+                >
+                  Browse Doctors
+                </Link>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {appointments.slice(0, 4).map((apt, idx) => (
+                  <div
+                    key={apt._id || `${apt.doctor}-${idx}`}
+                    className="dashboard-inner-box p-4 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <Badge variant="teal" className="mb-2">
+                        <Video className="h-3 w-3" /> Online
+                      </Badge>
+                      <p className="text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+                        {apt.doctor}
+                      </p>
+                      <div className="mt-1.5 flex items-center gap-3 text-xs text-[#64748B] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5 text-[#4F46E5]" />
+                          {apt.date}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5 text-[#4F46E5]" />
+                          {apt.time}
+                        </span>
+                      </div>
+                    </div>
+
+                    {apt._id && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAppointment(apt._id!)}
+                        disabled={deletingAptId === apt._id}
+                        title="Cancel appointment"
+                        aria-label={`Cancel appointment with ${apt.doctor}`}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
-      )}
+
+        {/* Right 5 cols: Preventive Insights + Activity Timeline */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="dashboard-card p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <LineChart className="h-4 w-4 text-[#10B981]" />
+                <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+                  Health Insights
+                </h3>
+              </div>
+              <Link
+                href="/health-insights"
+                className="text-xs font-semibold text-[#2563EB] hover:underline"
+              >
+                Details →
+              </Link>
+            </div>
+
+            {isLoading ? (
+              <div className="space-y-2.5">
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            ) : recommendations.length === 0 ? (
+              <p className="text-xs text-[#64748B]">
+                Recommendations will appear as your profile updates.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {recommendations.map((rec, i) => (
+                  <li
+                    key={i}
+                    className="dashboard-inner-box flex items-start gap-2.5 p-3 text-xs sm:text-sm text-[#111827] dark:text-slate-200"
+                  >
+                    <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0 mt-0.5" />
+                    <span>{rec}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="pt-2 border-t border-[#E6E8EC] dark:border-slate-800 flex items-center gap-2 text-[11px] text-[#64748B]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#10B981] shrink-0" />
+              Informational wellness guidance — not a clinical diagnosis.
+            </div>
+          </div>
+
+          <div className="dashboard-card p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Activity className="h-4 w-4 text-[#2563EB]" />
+              <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
+                Recent Health Activity
+              </h3>
+            </div>
+
+            {isLoading ? (
+              <Skeleton className="h-20 w-full" />
+            ) : !summary?.timeline || summary.timeline.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-3 text-center">
+                No recent activity recorded yet.
+              </p>
+            ) : (
+              <ol className="relative border-l border-[#E6E8EC] dark:border-slate-800 ml-2 space-y-3.5">
+                {summary.timeline.slice(0, 5).map((item, idx) => (
+                  <li key={idx} className="pl-4 relative">
+                    <span className="absolute -left-1.25 top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-slate-900 bg-[#2563EB]" />
+                    <p className="text-xs font-medium text-[#111827] dark:text-slate-100">
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                      {formatClinicalDate(item.date)}
+                    </p>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
