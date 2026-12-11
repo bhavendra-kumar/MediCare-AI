@@ -1,9 +1,9 @@
 from jose import jwt
 import os
 
-from dotenv import load_dotenv
+from app.config.settings import load_backend_env
 
-load_dotenv()
+load_backend_env()
 
 SECRET_KEY = os.getenv("JWT_SECRET")
 

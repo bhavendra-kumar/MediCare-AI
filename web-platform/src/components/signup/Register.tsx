@@ -123,9 +123,9 @@ export function RegisterComponent() {
   };
 
   return (
-    <div className="flex min-h-dvh w-full bg-[#f8fafc] dark:bg-[#090e17]">
+    <div className="flex min-h-dvh w-full dashboard-canvas">
       {/* Left Brand Panel */}
-      <div className="hidden lg:flex lg:w-[46%] bg-[#0f172a] text-white flex-col justify-between p-12 border-r border-slate-800">
+      <div className="hidden lg:flex lg:w-[46%] bg-[#0F172A] text-white flex-col justify-between p-12 border-r border-slate-800">
         <div>
           <Link href="/" className="inline-block focus:outline-none">
             <BrandLogo inverted size="lg" />
@@ -133,7 +133,7 @@ export function RegisterComponent() {
         </div>
 
         <div className="max-w-md space-y-6">
-          <h2 className="text-3xl font-semibold tracking-tight leading-snug text-white">
+          <h2 className="font-display text-3xl font-bold tracking-tight leading-snug text-white">
             Start managing your medical records and care with clarity.
           </h2>
           <p className="text-sm leading-relaxed text-slate-300">
@@ -145,9 +145,9 @@ export function RegisterComponent() {
             {perks.map(({ icon: Icon, title, desc }) => (
               <div
                 key={title}
-                className="flex items-start gap-3.5 rounded-xl border border-slate-800 bg-slate-900/70 p-4"
+                className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-[#1E293B]/70 backdrop-blur-md p-4"
               >
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-500/15 text-teal-300">
+                <div className="ios-glass-sidebar-active flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#93C5FD]">
                   <Icon className="h-4 w-4" />
                 </div>
                 <div>
@@ -165,12 +165,12 @@ export function RegisterComponent() {
       </div>
 
       {/* Right Form Panel */}
-      <div className="flex flex-1 flex-col justify-center px-6 py-10 sm:px-12 bg-white dark:bg-[#090e17] overflow-y-auto">
-        <div className="mx-auto w-full max-w-105 space-y-7">
+      <div className="flex flex-1 flex-col justify-center px-5 py-10 sm:px-10 dashboard-canvas overflow-y-auto">
+        <div className="dashboard-card mx-auto w-full max-w-112 p-7 sm:p-8 space-y-7">
           <div className="flex items-center justify-between">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#111827] dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to home
@@ -181,10 +181,10 @@ export function RegisterComponent() {
           </div>
 
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-slate-50">
               Create your account
             </h1>
-            <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-1.5 text-sm text-[#64748B] dark:text-slate-400">
               Get started with MediCare AI in less than a minute.
             </p>
           </div>
@@ -316,24 +316,24 @@ export function RegisterComponent() {
               <input
                 id="acceptTerms"
                 type="checkbox"
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-600/20 cursor-pointer shrink-0"
+                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]/20 cursor-pointer shrink-0"
                 {...register("acceptTerms")}
               />
               <label
                 htmlFor="acceptTerms"
-                className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 cursor-pointer leading-snug"
+                className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 cursor-pointer leading-snug"
               >
                 I agree to the{" "}
                 <Link
                   href="/terms"
-                  className="font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                  className="font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
                 >
                   Terms of Service
                 </Link>{" "}
                 and{" "}
                 <Link
                   href="/privacy"
-                  className="font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                  className="font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
                 >
                   Privacy Policy
                 </Link>
@@ -362,11 +362,11 @@ export function RegisterComponent() {
             </Button>
           </form>
 
-          <p className="text-center text-sm text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <p className="text-center text-sm text-[#64748B] dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-slate-800">
             Already have an account?{" "}
             <Link
               href="/login"
-              className="font-semibold text-teal-700 hover:text-teal-800 dark:text-teal-400"
+              className="font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
             >
               Sign in
             </Link>

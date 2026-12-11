@@ -13,9 +13,7 @@ import {
   LineChart,
   Plus,
   ScanLine,
-  Send,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Upload,
   Video,
@@ -23,7 +21,6 @@ import {
 import { toast } from "sonner";
 import api from "@/services/api";
 import { useAuth } from "@/context/AuthContext";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -168,7 +165,6 @@ export function Dashboard() {
   const [skinCount, setSkinCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(true);
   const [deletingAptId, setDeletingAptId] = useState<string | null>(null);
-  const [copilotInput, setCopilotInput] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -240,16 +236,6 @@ export function Dashboard() {
     }
   };
 
-  const handleCopilotSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = copilotInput.trim();
-    if (!q) {
-      router.push("/chat");
-      return;
-    }
-    router.push(`/chat?q=${encodeURIComponent(q)}`);
-  };
-
   const rawFirst = user?.name?.trim().split(" ")[0] || "there";
   const firstName =
     rawFirst === "there"
@@ -292,22 +278,19 @@ export function Dashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <Button
-            asChild
-            className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-4 h-10 shadow-xs"
+          <Link
+            href="/reports"
+            className="ios-glass-base ios-glass-primary px-5 py-2.5 rounded-full text-sm font-semibold inline-flex items-center gap-2"
           >
-            <Link href="/reports">
-              <Plus className="h-4 w-4" />
-              Upload Lab Report
-            </Link>
-          </Button>
-          <Button
-            asChild
-            variant="outline"
-            className="rounded-xl bg-white border-[#E6E8EC] text-[#111827] hover:bg-slate-50 font-semibold px-4 h-10 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-100"
+            <Plus className="h-4 w-4" />
+            <span>Upload Lab Report</span>
+          </Link>
+          <Link
+            href="/chat"
+            className="ios-glass-base ios-glass-light px-5 py-2.5 rounded-full text-sm font-medium inline-flex items-center justify-center"
           >
-            <Link href="/chat">Ask AI Assistant</Link>
-          </Button>
+            Ask AI Assistant
+          </Link>
         </div>
       </div>
 
@@ -316,7 +299,7 @@ export function Dashboard() {
         {/* 1. Health Readiness Score */}
         <Link
           href="/health-insights"
-          className="group rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-[#2563EB]/40 transition-all flex flex-col justify-between"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between"
         >
           <div className="flex items-center justify-between mb-2">
             <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
@@ -336,7 +319,7 @@ export function Dashboard() {
         {/* 2. Medical Reports */}
         <Link
           href="/reports"
-          className="group rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-[#2563EB]/40 transition-all flex flex-col justify-between gap-4"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
         >
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
             <FileText className="h-4.5 w-4.5" />
@@ -364,7 +347,7 @@ export function Dashboard() {
         {/* 3. Scheduled Visits */}
         <Link
           href="/appointments"
-          className="group rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-[#2563EB]/40 transition-all flex flex-col justify-between gap-4"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
         >
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
             <Calendar className="h-4.5 w-4.5" />
@@ -392,7 +375,7 @@ export function Dashboard() {
         {/* 4. Skin Assessments */}
         <Link
           href="/skin-analysis"
-          className="group rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:border-[#2563EB]/40 transition-all flex flex-col justify-between gap-4"
+          className="dashboard-card group p-5 hover:border-[#2563EB]/60 transition-all flex flex-col justify-between gap-4"
         >
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
             <ScanLine className="h-4.5 w-4.5" />
@@ -418,118 +401,51 @@ export function Dashboard() {
         </Link>
       </div>
 
-      {/* Row 2 — 2-Column Asymmetric Bento Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* MediCare AI Clinical Copilot (lg:col-span-7) */}
-        <div
-          className="lg:col-span-7 rounded-2xl border border-[#DBEAFE] dark:border-blue-900/50 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between gap-5"
-          style={{
-            background:
-              "radial-gradient(120% 110% at 85% 20%, #F5F3FF 0%, #EFF6FF 48%, #FFFFFF 100%)",
-          }}
-        >
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#2563EB]" />
-              <h3 className="font-display text-[16px] font-semibold text-[#111827]">
-                MediCare AI Clinical Copilot
-              </h3>
-            </div>
-            <p className="text-[13px] sm:text-sm text-[#64748B] leading-relaxed max-w-xl">
-              Guided symptom triage, lab report explanations, and multilingual
-              support in English, Hindi, Telugu, or Tamil.
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            <form
-              onSubmit={handleCopilotSubmit}
-              className="flex items-center gap-2 rounded-xl border border-[#E6E8EC] bg-white px-3.5 py-2 shadow-2xs focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/15 transition-all"
-            >
-              <input
-                type="text"
-                value={copilotInput}
-                onChange={(e) => setCopilotInput(e.target.value)}
-                placeholder="Ask about symptoms, lab findings, or speak in English, Hindi, Telugu, or Tamil..."
-                aria-label="Ask MediCare AI Clinical Copilot"
-                className="flex-1 min-w-0 bg-transparent text-sm text-[#111827] placeholder:text-[#64748B] focus:outline-none"
-              />
-              <button
-                type="submit"
-                aria-label="Send to AI Assistant"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            </form>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => router.push("/reports")}
-                className="rounded-full border border-[#E6E8EC] bg-white/95 px-3.5 py-1.5 text-xs font-medium text-[#111827] hover:border-[#2563EB]/50 hover:bg-[#EFF6FF] transition-colors cursor-pointer"
-              >
-                Analyze recent lab report
-              </button>
-              <button
-                type="button"
-                onClick={() => router.push("/skin-analysis")}
-                className="rounded-full border border-[#E6E8EC] bg-white/95 px-3.5 py-1.5 text-xs font-medium text-[#111827] hover:border-[#2563EB]/50 hover:bg-[#EFF6FF] transition-colors cursor-pointer"
-              >
-                Check skin symptom
-              </button>
-              <button
-                type="button"
-                onClick={() => router.push("/chat")}
-                className="rounded-full border border-[#E6E8EC] bg-white/95 px-3.5 py-1.5 text-xs font-medium text-[#111827] hover:border-[#2563EB]/50 hover:bg-[#EFF6FF] transition-colors cursor-pointer"
-              >
-                Start triage chat
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Quick Care Actions (lg:col-span-5) */}
-        <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between gap-4">
+      {/* Row 2 — Quick Care Actions */}
+      <div className="dashboard-card p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between">
           <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
             Quick Care Actions
           </h3>
+        </div>
 
-          <div className="space-y-2.5">
-            {[
-              {
-                label: "Upload Lab PDF",
-                href: "/reports",
-                icon: FileText,
-              },
-              {
-                label: "AI Skin Scan",
-                href: "/skin-analysis",
-                icon: ScanLine,
-              },
-              {
-                label: "Book Consultation",
-                href: "/appointments",
-                icon: Calendar,
-              },
-            ].map((action) => (
-              <Link
-                key={action.href}
-                href={action.href}
-                className="group flex items-center justify-between rounded-xl border border-[#E6E8EC] dark:border-slate-800 bg-white dark:bg-slate-950/40 px-4 py-3 hover:border-[#2563EB]/40 hover:bg-[#F6F7F9] dark:hover:bg-slate-800/70 transition-all"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <action.icon className="h-4.5 w-4.5 text-[#111827] dark:text-slate-300 shrink-0" />
-                  <span className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
-                    {action.label}
-                  </span>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {[
+            {
+              label: "Upload Lab PDF",
+              href: "/reports",
+              icon: FileText,
+            },
+            {
+              label: "AI Skin Scan",
+              href: "/skin-analysis",
+              icon: ScanLine,
+            },
+            {
+              label: "Book Consultation",
+              href: "/appointments",
+              icon: Calendar,
+            },
+          ].map((action) => (
+            <Link
+              key={action.href}
+              href={action.href}
+              className="ios-glass-row group flex items-center justify-between rounded-xl px-4 py-3.5"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-8.5 w-8.5 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                  <action.icon className="h-4 w-4" />
                 </div>
-                <span className="text-xs font-semibold text-[#111827] dark:text-slate-300 group-hover:text-[#2563EB] inline-flex items-center gap-1 shrink-0 transition-colors">
-                  Start <ArrowRight className="h-3.5 w-3.5" />
+                <span className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                  {action.label}
                 </span>
-              </Link>
-            ))}
-          </div>
+              </div>
+              <span className="ios-glass-light rounded-full px-3 py-1 text-xs font-semibold inline-flex items-center gap-1 shrink-0 group-hover:text-[#2563EB]">
+                Start{" "}
+                <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+              </span>
+            </Link>
+          ))}
         </div>
       </div>
 
@@ -538,7 +454,7 @@ export function Dashboard() {
         {/* Left 7 cols: Recent Medical Reports + Upcoming Appointments */}
         <div className="lg:col-span-7 space-y-5">
           {/* Recent Medical Reports */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-4">
+          <div className="dashboard-card p-6 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
@@ -548,11 +464,13 @@ export function Dashboard() {
                   Analyzed lab results and AI-extracted markers
                 </p>
               </div>
-              <Button variant="outline" size="sm" asChild className="rounded-lg border-[#E6E8EC]">
-                <Link href="/reports">
-                  View all <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </Button>
+              <Link
+                href="/reports"
+                className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <span>View all</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
 
             {isLoading ? (
@@ -561,9 +479,9 @@ export function Dashboard() {
                 <Skeleton className="h-16 w-full" />
               </div>
             ) : reports.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#E6E8EC] dark:border-slate-800 bg-[#F6F7F9] dark:bg-slate-950/40 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="dashboard-inner-box p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4F46E5]">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#4F46E5]">
                     <FileText className="h-4 w-4" />
                   </div>
                   <div>
@@ -576,16 +494,13 @@ export function Dashboard() {
                     </p>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  asChild
-                  className="bg-[#2563EB] hover:bg-[#1D4ED8] text-white shrink-0"
+                <Link
+                  href="/reports"
+                  className="ios-glass-base ios-glass-primary rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
                 >
-                  <Link href="/reports">
-                    <Upload className="h-3.5 w-3.5" />
-                    Upload Report
-                  </Link>
-                </Button>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload Report</span>
+                </Link>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -600,7 +515,7 @@ export function Dashboard() {
                   return (
                     <div
                       key={`${report.filename}-${idx}`}
-                      className="rounded-xl border border-[#E6E8EC] dark:border-slate-800 bg-[#F6F7F9]/60 dark:bg-slate-950/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="dashboard-inner-box p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4F46E5]">
@@ -628,17 +543,17 @@ export function Dashboard() {
                         <span className="text-xs text-[#64748B] tabular-nums">
                           {formatClinicalDate(report.created_at)}
                         </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
+                        <button
+                          type="button"
                           onClick={() =>
                             router.push(
                               `/reports/${encodeURIComponent(report.filename)}`
                             )
                           }
+                          className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
                         >
                           Review
-                        </Button>
+                        </button>
                       </div>
                     </div>
                   );
@@ -648,7 +563,7 @@ export function Dashboard() {
           </div>
 
           {/* Upcoming Appointments */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-4">
+          <div className="dashboard-card p-6 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">
@@ -658,20 +573,21 @@ export function Dashboard() {
                   Scheduled online doctor consultations
                 </p>
               </div>
-              <Button variant="outline" size="sm" asChild className="rounded-lg border-[#E6E8EC]">
-                <Link href="/appointments">
-                  <Plus className="h-3.5 w-3.5" />
-                  Schedule
-                </Link>
-              </Button>
+              <Link
+                href="/appointments"
+                className="ios-glass-base ios-glass-light rounded-full px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Schedule</span>
+              </Link>
             </div>
 
             {isLoading ? (
               <Skeleton className="h-16 w-full" />
             ) : appointments.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#E6E8EC] dark:border-slate-800 bg-[#F6F7F9] dark:bg-slate-950/40 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="dashboard-inner-box p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4F46E5]">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#4F46E5]">
                     <Calendar className="h-4 w-4" />
                   </div>
                   <div>
@@ -684,21 +600,19 @@ export function Dashboard() {
                     </p>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  asChild
-                  className="shrink-0"
+                <Link
+                  href="/appointments"
+                  className="ios-glass-base ios-glass-light rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center shrink-0"
                 >
-                  <Link href="/appointments">Browse Doctors</Link>
-                </Button>
+                  Browse Doctors
+                </Link>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {appointments.slice(0, 4).map((apt, idx) => (
                   <div
                     key={apt._id || `${apt.doctor}-${idx}`}
-                    className="rounded-xl border border-[#E6E8EC] dark:border-slate-800 bg-[#F6F7F9]/60 dark:bg-slate-950/40 p-4 flex items-start justify-between gap-3"
+                    className="dashboard-inner-box p-4 flex items-start justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <Badge variant="teal" className="mb-2">
@@ -740,7 +654,7 @@ export function Dashboard() {
 
         {/* Right 5 cols: Preventive Insights + Activity Timeline */}
         <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-4">
+          <div className="dashboard-card p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <LineChart className="h-4 w-4 text-[#10B981]" />
@@ -770,7 +684,7 @@ export function Dashboard() {
                 {recommendations.map((rec, i) => (
                   <li
                     key={i}
-                    className="flex items-start gap-2.5 rounded-xl border border-[#E6E8EC] dark:border-slate-800 bg-[#F6F7F9]/70 dark:bg-slate-950/40 p-3 text-xs sm:text-sm text-[#111827] dark:text-slate-200"
+                    className="dashboard-inner-box flex items-start gap-2.5 p-3 text-xs sm:text-sm text-[#111827] dark:text-slate-200"
                   >
                     <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0 mt-0.5" />
                     <span>{rec}</span>
@@ -785,7 +699,7 @@ export function Dashboard() {
             </div>
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E6E8EC] dark:border-slate-800 p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-4">
+          <div className="dashboard-card p-6 space-y-4">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-[#2563EB]" />
               <h3 className="font-display text-[15px] font-semibold text-[#111827] dark:text-slate-100">

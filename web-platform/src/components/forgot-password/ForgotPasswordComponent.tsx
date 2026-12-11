@@ -177,9 +177,9 @@ export function ForgotPasswordComponent() {
   const current = stepConfig[step];
 
   return (
-    <div className="flex min-h-dvh w-full bg-[#f8fafc] dark:bg-[#090e17]">
+    <div className="flex min-h-dvh w-full dashboard-canvas">
       {/* Left Brand Panel */}
-      <div className="hidden lg:flex lg:w-[46%] bg-[#0f172a] text-white flex-col justify-between p-12 border-r border-slate-800">
+      <div className="hidden lg:flex lg:w-[46%] bg-[#0F172A] text-white flex-col justify-between p-12 border-r border-slate-800">
         <div>
           <Link href="/" className="inline-block focus:outline-none">
             <BrandLogo inverted size="lg" />
@@ -187,7 +187,7 @@ export function ForgotPasswordComponent() {
         </div>
 
         <div className="max-w-md space-y-6">
-          <h2 className="text-3xl font-semibold tracking-tight leading-snug text-white">
+          <h2 className="font-display text-3xl font-bold tracking-tight leading-snug text-white">
             Account security &amp; identity verification
           </h2>
           <p className="text-sm leading-relaxed text-slate-300">
@@ -205,21 +205,21 @@ export function ForgotPasswordComponent() {
                 <div
                   key={s}
                   className={cn(
-                    "flex items-center gap-3 rounded-xl border p-3.5 transition-colors",
+                    "flex items-center gap-3 rounded-2xl border p-3.5 transition-colors",
                     isCurrent
-                      ? "border-teal-500/50 bg-slate-900"
+                      ? "ios-glass-sidebar-active"
                       : isCompleted
-                      ? "border-slate-800 bg-slate-900/40 opacity-80"
-                      : "border-slate-800/60 bg-transparent opacity-50"
+                      ? "border-white/10 bg-[#1E293B]/60 opacity-85"
+                      : "border-white/10 bg-transparent opacity-55"
                   )}
                 >
                   <div
                     className={cn(
                       "flex h-8 w-8 items-center justify-center rounded-lg shrink-0",
                       isCompleted
-                        ? "bg-emerald-500/20 text-emerald-400"
+                        ? "bg-[#10B981]/20 text-[#34D399]"
                         : isCurrent
-                        ? "bg-teal-500/20 text-teal-300"
+                        ? "bg-[#2563EB]/30 text-[#93C5FD]"
                         : "bg-slate-800 text-slate-400"
                     )}
                   >
@@ -247,12 +247,12 @@ export function ForgotPasswordComponent() {
       </div>
 
       {/* Right Form Panel */}
-      <div className="flex flex-1 flex-col justify-center px-6 py-10 sm:px-12 bg-white dark:bg-[#090e17]">
-        <div className="mx-auto w-full max-w-100 space-y-7">
+      <div className="flex flex-1 flex-col justify-center px-5 py-10 sm:px-10 dashboard-canvas">
+        <div className="dashboard-card mx-auto w-full max-w-108 p-7 sm:p-8 space-y-7">
           <div className="flex items-center justify-between">
             <Link
               href="/login"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#111827] dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to sign in
@@ -270,18 +270,18 @@ export function ForgotPasswordComponent() {
                   className={cn(
                     "h-1.5 rounded-full transition-all",
                     n === current.step
-                      ? "w-8 bg-teal-600"
+                      ? "w-8 bg-[#2563EB]"
                       : n < current.step
-                      ? "w-4 bg-emerald-500"
+                      ? "w-4 bg-[#10B981]"
                       : "w-4 bg-slate-200 dark:bg-slate-800"
                   )}
                 />
               ))}
             </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-slate-50">
               {current.title}
             </h1>
-            <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-1.5 text-sm text-[#64748B] dark:text-slate-400">
               {current.description}
             </p>
           </div>
@@ -333,7 +333,7 @@ export function ForgotPasswordComponent() {
               onSubmit={otpForm.handleSubmit(onOtpSubmit)}
               className="space-y-4"
             >
-              <div className="rounded-lg border border-teal-200 dark:border-teal-900 bg-teal-50/60 dark:bg-teal-950/30 px-3.5 py-2.5 text-xs text-teal-900 dark:text-teal-200">
+              <div className="dashboard-inner-box px-3.5 py-2.5 text-xs text-[#111827] dark:text-slate-200">
                 Verification code sent to <strong>{userEmail}</strong>
               </div>
               <div className="space-y-1.5">
@@ -370,7 +370,7 @@ export function ForgotPasswordComponent() {
               </Button>
               <button
                 type="button"
-                className="w-full text-xs font-medium text-slate-500 hover:text-teal-700 cursor-pointer"
+                className="w-full text-xs font-medium text-[#64748B] hover:text-[#2563EB] cursor-pointer"
                 onClick={() => {
                   setStep("email");
                   otpForm.reset();

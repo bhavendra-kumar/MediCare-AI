@@ -81,9 +81,9 @@ export function LoginComponent() {
   };
 
   return (
-    <div className="flex min-h-dvh w-full bg-[#f8fafc] dark:bg-[#090e17]">
+    <div className="flex min-h-dvh w-full dashboard-canvas">
       {/* Left Brand Panel */}
-      <div className="hidden lg:flex lg:w-[46%] bg-[#0f172a] text-white flex-col justify-between p-12 border-r border-slate-800">
+      <div className="hidden lg:flex lg:w-[46%] bg-[#0F172A] text-white flex-col justify-between p-12 border-r border-slate-800">
         <div>
           <Link href="/" className="inline-block focus:outline-none">
             <BrandLogo inverted size="lg" />
@@ -91,12 +91,12 @@ export function LoginComponent() {
         </div>
 
         <div className="max-w-md space-y-6">
-          <div className="inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-3 py-1 text-xs font-medium text-teal-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
+          <div className="ios-glass-sidebar-active inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-medium text-[#93C5FD]">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#60A5FA]" />
             Secure Patient Portal
           </div>
 
-          <h2 className="text-3xl font-semibold tracking-tight leading-snug text-white">
+          <h2 className="font-display text-3xl font-bold tracking-tight leading-snug text-white">
             Clear clinical guidance, organized in one calm workspace.
           </h2>
 
@@ -111,7 +111,7 @@ export function LoginComponent() {
                 key={item}
                 className="flex items-start gap-3 text-sm text-slate-200"
               >
-                <CheckCircle2 className="h-4 w-4 text-teal-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0 mt-0.5" />
                 <span>{item}</span>
               </li>
             ))}
@@ -125,12 +125,12 @@ export function LoginComponent() {
       </div>
 
       {/* Right Form Panel */}
-      <div className="flex flex-1 flex-col justify-center px-6 py-10 sm:px-12 bg-white dark:bg-[#090e17]">
-        <div className="mx-auto w-full max-w-100 space-y-8">
+      <div className="flex flex-1 flex-col justify-center px-5 py-10 sm:px-10 dashboard-canvas">
+        <div className="dashboard-card mx-auto w-full max-w-108 p-7 sm:p-8 space-y-7">
           <div className="flex items-center justify-between">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#111827] dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to home
@@ -141,10 +141,10 @@ export function LoginComponent() {
           </div>
 
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-slate-50">
               Sign in to your account
             </h1>
-            <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-1.5 text-sm text-[#64748B] dark:text-slate-400">
               Access your health dashboard, reports, and consultations.
             </p>
           </div>
@@ -177,7 +177,7 @@ export function LoginComponent() {
                 <Label htmlFor="password">Password</Label>
                 <Link
                   href="/forgot-password"
-                  className="text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+                  className="text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
                 >
                   Forgot password?
                 </Link>
@@ -233,11 +233,11 @@ export function LoginComponent() {
             </Button>
           </form>
 
-          <p className="text-center text-sm text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <p className="text-center text-sm text-[#64748B] dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-slate-800">
             Don&apos;t have an account?{" "}
             <Link
               href="/register"
-              className="font-semibold text-teal-700 hover:text-teal-800 dark:text-teal-400"
+              className="font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
             >
               Create account
             </Link>

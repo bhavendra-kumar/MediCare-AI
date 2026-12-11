@@ -43,10 +43,10 @@ export function AboutPage() {
     <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 py-14 sm:py-20 space-y-10">
       <div className="space-y-4">
         <BrandLogo />
-        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+        <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111827] dark:text-slate-50">
           About MediCare AI
         </h1>
-        <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+        <p className="text-base sm:text-lg text-[#64748B] dark:text-slate-300 leading-relaxed max-w-2xl">
           Our mission is to bridge the gap between complex medical information
           and everyday patient understanding through responsible, accessible AI
           tools.
@@ -57,13 +57,13 @@ export function AboutPage() {
         {services.map((service) => (
           <Card key={service.title}>
             <CardContent className="p-6 space-y-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200/60 dark:border-teal-800/60">
-                <service.icon className="h-4 w-4" />
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
+                <service.icon className="h-4.5 w-4.5" />
               </div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-base font-semibold text-[#111827] dark:text-slate-100">
                 {service.title}
               </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              <p className="text-sm text-[#64748B] dark:text-slate-400 leading-relaxed">
                 {service.description}
               </p>
             </CardContent>
@@ -71,7 +71,7 @@ export function AboutPage() {
         ))}
       </div>
 
-      <Card className="bg-white dark:bg-slate-900">
+      <Card>
         <CardContent className="p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">

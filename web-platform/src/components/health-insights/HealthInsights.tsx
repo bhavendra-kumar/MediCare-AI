@@ -23,7 +23,6 @@ import {
   YAxis,
 } from "recharts";
 import api from "@/services/api";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -130,39 +129,37 @@ export function HealthInsights() {
     <div className="space-y-6 pb-10">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#111c32] dark:text-slate-50">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#111827] dark:text-slate-50">
             Health Insights
           </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-1 text-sm text-[#64748B] dark:text-slate-400">
             Longitudinal overview of your health index, recorded indicators, and
             preventive wellness recommendations.
           </p>
         </div>
-        <Button
-          asChild
-          size="sm"
-          className="bg-[#0f766e] hover:bg-[#0d9488] text-white"
+        <Link
+          href="/chat"
+          className="ios-glass-base ios-glass-primary rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
         >
-          <Link href="/chat">
-            Discuss trends with AI <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </Button>
+          <span>Discuss trends with AI</span>
+          <ArrowRight className="h-3.5 w-3.5" />
+        </Link>
       </div>
 
       {/* Top Summary Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Deep Teal Score Hero Card */}
-        <div className="lg:col-span-5 rounded-2xl bg-[#0f4c52] dark:bg-[#0d3b40] text-white p-6 shadow-sm border border-teal-800/40 flex flex-col justify-between gap-5">
+        {/* Midnight Navy Score Hero Card */}
+        <div className="lg:col-span-5 rounded-2xl bg-[#0F172A] text-white p-6 shadow-[0_6px_20px_-4px_rgba(15,23,42,0.3)] border border-slate-800 flex flex-col justify-between gap-5">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-teal-200">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#93C5FD]">
                 Composite Health Score
               </p>
-              <p className="mt-1 text-xs text-teal-100/80">
+              <p className="mt-1 text-xs text-slate-400">
                 Calculated from analyzed reports &amp; skin checks
               </p>
             </div>
-            <Badge className="bg-white/15 text-white border-white/20">
+            <Badge className="ios-glass-sidebar-active text-white">
               {status}
             </Badge>
           </div>
@@ -172,11 +169,11 @@ export function HealthInsights() {
           ) : (
             <div className="space-y-3">
               <div className="flex items-baseline gap-2">
-                <span className="text-5xl font-bold tracking-tight text-white tabular-nums">
+                <span className="font-display text-5xl font-bold tracking-tight text-white tabular-nums">
                   {score !== null ? score : "—"}
                 </span>
                 {score !== null && (
-                  <span className="text-sm text-teal-200 tabular-nums">
+                  <span className="text-sm text-slate-400 tabular-nums">
                     / 100
                   </span>
                 )}
@@ -184,7 +181,7 @@ export function HealthInsights() {
 
               <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-teal-300 transition-all duration-500"
+                  className="h-full rounded-full bg-[#10B981] transition-all duration-500"
                   style={{
                     width: `${Math.min(100, Math.max(0, score ?? 0))}%`,
                   }}
@@ -193,32 +190,32 @@ export function HealthInsights() {
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-white/15 text-center">
-            <div className="rounded-xl bg-white/10 p-2.5">
-              <p className="text-lg font-bold text-white tabular-nums">
+          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-white/10 text-center">
+            <div className="rounded-xl bg-[#1E293B]/70 border border-white/10 p-2.5">
+              <p className="font-display text-lg font-bold text-white tabular-nums">
                 {dashboard?.reports_count ?? reports.length}
               </p>
-              <p className="text-[11px] text-teal-100">Reports</p>
+              <p className="text-[11px] text-slate-400">Reports</p>
             </div>
-            <div className="rounded-xl bg-white/10 p-2.5">
-              <p className="text-lg font-bold text-white tabular-nums">
+            <div className="rounded-xl bg-[#1E293B]/70 border border-white/10 p-2.5">
+              <p className="font-display text-lg font-bold text-white tabular-nums">
                 {dashboard?.skin_analysis_count ?? 0}
               </p>
-              <p className="text-[11px] text-teal-100">Skin Checks</p>
+              <p className="text-[11px] text-slate-400">Skin Checks</p>
             </div>
-            <div className="rounded-xl bg-white/10 p-2.5">
-              <p className="text-lg font-bold text-white tabular-nums">
+            <div className="rounded-xl bg-[#1E293B]/70 border border-white/10 p-2.5">
+              <p className="font-display text-lg font-bold text-white tabular-nums">
                 {dashboard?.appointments_count ?? 0}
               </p>
-              <p className="text-[11px] text-teal-100">Visits</p>
+              <p className="text-[11px] text-slate-400">Visits</p>
             </div>
           </div>
         </div>
 
         {/* Recorded Health Activity Chart */}
-        <Card className="lg:col-span-7 bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 shadow-xs">
-          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <CardTitle className="text-[#111c32] dark:text-slate-100">
+        <Card className="lg:col-span-7">
+          <CardHeader className="pb-3 border-b border-slate-200/80 dark:border-slate-800">
+            <CardTitle className="font-display text-[#111827] dark:text-slate-100">
               Care Activity Breakdown
             </CardTitle>
             <CardDescription>
@@ -280,21 +277,21 @@ export function HealthInsights() {
 
       {/* Recommendations & Extracted Indicators */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card className="lg:col-span-5 border-teal-200/80 dark:border-teal-900/50 bg-[#f0fdfa] dark:bg-teal-950/25 shadow-xs">
-          <CardHeader className="pb-3 border-b border-teal-200/60 dark:border-teal-900/50">
-            <CardTitle className="text-[#111c32] dark:text-slate-100">
+        <Card className="lg:col-span-5 overflow-hidden border-t-4 border-t-[#10B981]">
+          <CardHeader className="pb-3 border-b border-slate-200/80 dark:border-slate-800">
+            <CardTitle className="font-display text-[#111827] dark:text-slate-100">
               Preventive Recommendations
             </CardTitle>
-            <CardDescription className="text-teal-950/65 dark:text-teal-200/70">
+            <CardDescription className="text-slate-600 dark:text-slate-400">
               Daily habits and clinical follow-up suggestions
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-3">
             {isLoading ? (
               <div className="space-y-2.5">
-                <Skeleton className="h-11 w-full bg-teal-100" />
-                <Skeleton className="h-11 w-full bg-teal-100" />
-                <Skeleton className="h-11 w-full bg-teal-100" />
+                <Skeleton className="h-11 w-full" />
+                <Skeleton className="h-11 w-full" />
+                <Skeleton className="h-11 w-full" />
               </div>
             ) : !insights?.recommendations ||
               insights.recommendations.length === 0 ? (
@@ -308,30 +305,30 @@ export function HealthInsights() {
                 {insights.recommendations.map((rec, i) => (
                   <li
                     key={i}
-                    className="flex items-start gap-2.5 rounded-xl border border-teal-200/70 dark:border-teal-800/60 bg-white dark:bg-slate-900 p-3 text-sm text-slate-700 dark:text-slate-200 shadow-2xs"
+                    className="dashboard-inner-box flex items-start gap-2.5 p-3 text-sm text-slate-800 dark:text-slate-200"
                   >
-                    <CheckCircle2 className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0 mt-0.5" />
                     <span>{rec}</span>
                   </li>
                 ))}
               </ul>
             )}
-            <div className="pt-2 flex items-center gap-2 text-xs text-teal-900/70 dark:text-teal-300/70">
-              <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0" />
+            <div className="pt-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <ShieldCheck className="h-4 w-4 text-[#10B981] shrink-0" />
               Always confirm care changes with your healthcare provider.
             </div>
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-7 bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 shadow-xs">
-          <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
+        <Card className="lg:col-span-7">
+          <CardHeader className="pb-3 border-b border-slate-200/80 dark:border-slate-800">
             <div className="flex items-center justify-between">
-              <CardTitle className="text-[#111c32] dark:text-slate-100">
+              <CardTitle className="font-display text-[#111827] dark:text-slate-100">
                 Indicators from Recent Reports
               </CardTitle>
               <Link
                 href="/reports"
-                className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-400"
+                className="text-xs font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
               >
                 All reports →
               </Link>
@@ -353,9 +350,12 @@ export function HealthInsights() {
                 title="No report indicators extracted yet"
                 description="Upload a lab panel in Medical Reports to view normal and abnormal values here."
                 action={
-                  <Button size="sm" variant="outline" asChild>
-                    <Link href="/reports">Go to Medical Reports</Link>
-                  </Button>
+                  <Link
+                    href="/reports"
+                    className="ios-glass-base ios-glass-light rounded-full px-4 py-2 text-xs font-semibold inline-flex items-center"
+                  >
+                    Go to Medical Reports
+                  </Link>
                 }
               />
             ) : (
@@ -366,10 +366,10 @@ export function HealthInsights() {
       </div>
 
       {/* Activity Timeline */}
-      <Card className="bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 shadow-xs">
-        <CardHeader className="pb-3 border-b border-slate-100 dark:border-slate-800">
-          <CardTitle className="flex items-center gap-2 text-[#111c32] dark:text-slate-100">
-            <Activity className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+      <Card>
+        <CardHeader className="pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2 text-[#111827] dark:text-slate-100">
+            <Activity className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
             Recent Health Events
           </CardTitle>
           <CardDescription>
@@ -412,7 +412,7 @@ export function HealthInsights() {
                       >
                         <Icon className="h-4 w-4" />
                       </div>
-                      <p className="text-sm font-medium text-[#111c32] dark:text-slate-100 truncate">
+                      <p className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
                         {event.title}
                       </p>
                     </div>

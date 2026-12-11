@@ -78,30 +78,30 @@ function ScanModal({
       >
         {isScanning ? (
           <div className="flex flex-col items-center text-center space-y-5">
-            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-100 dark:border-teal-900">
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 border border-[#C7D2FE] dark:border-indigo-900">
               <FileSearch className="h-7 w-7 animate-pulse" />
             </div>
 
             <div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-lg font-semibold text-[#111827] dark:text-slate-100">
                 Analyzing Medical Report
               </h2>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 truncate max-w-xs">
+              <p className="mt-1 text-sm text-[#64748B] dark:text-slate-400 truncate max-w-xs">
                 {filename}
               </p>
             </div>
 
-            <div className="w-full space-y-2.5 text-left rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4">
-              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <div className="dashboard-inner-box w-full space-y-2.5 text-left p-4">
+              <div className="flex items-center gap-2.5 text-xs font-medium text-[#64748B] dark:text-slate-300">
+                <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
                 Uploading document securely
               </div>
-              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-2.5 text-xs font-medium text-[#64748B] dark:text-slate-300">
+                <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
                 Extracting clinical text via OCR
               </div>
-              <div className="flex items-center gap-2.5 text-xs font-medium text-slate-900 dark:text-slate-100">
-                <span className="h-4 w-4 rounded-full border-2 border-teal-600 border-t-transparent animate-spin shrink-0" />
+              <div className="flex items-center gap-2.5 text-xs font-medium text-[#111827] dark:text-slate-100">
+                <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
                 Structuring findings &amp; plain-language summary...
               </div>
             </div>
@@ -151,7 +151,7 @@ function ScanModal({
                     href={fileUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                     View original file
@@ -192,7 +192,7 @@ function ReportRow({
         onClick={() => setExpanded((v) => !v)}
       >
         <div className="flex items-start gap-3.5 min-w-0">
-          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-teal-700 dark:text-teal-400">
+          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
             <FileText className="h-5 w-5" />
           </div>
           <div className="min-w-0">
@@ -271,7 +271,7 @@ function ReportRow({
                   href={report.file_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-800 dark:text-teal-400"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   View original document
@@ -458,11 +458,11 @@ export function ReportsList() {
             onClick={() => fileInputRef.current?.click()}
             className={`rounded-xl border-2 border-dashed p-8 sm:p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
               isDragging
-                ? "border-teal-600 bg-teal-50/50 dark:bg-teal-950/20"
-                : "border-slate-200 dark:border-slate-800 hover:border-teal-500/60 hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
+                ? "border-[#2563EB] bg-[#EFF6FF] dark:bg-blue-950/20"
+                : "border-[#CBD5E1] bg-[#F1F5F9]/60 dark:border-slate-800 hover:border-[#2563EB]/60 hover:bg-[#EFF6FF]/40 dark:hover:bg-slate-800/30"
             }`}
           >
-            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400">
+            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
               <Upload className="h-5 w-5" />
             </div>
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">

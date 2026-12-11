@@ -40,10 +40,10 @@ function getCategoryStyle(category: ClinicalCategory) {
       return {
         icon: Brain,
         badge: "teal" as const,
-        border: "border-slate-200 dark:border-slate-800",
+        border: "border-[#CBD5E1] dark:border-slate-800",
         bg: "bg-white dark:bg-slate-900",
-        iconColor: "text-teal-700 dark:text-teal-400",
-        dotColor: "bg-teal-600",
+        iconColor: "text-[#4F46E5] dark:text-indigo-400",
+        dotColor: "bg-[#2563EB]",
       };
     case "abnormal":
       return {
@@ -75,11 +75,11 @@ function getCategoryStyle(category: ClinicalCategory) {
     case "recommendations":
       return {
         icon: TrendingUp,
-        badge: "teal" as const,
-        border: "border-teal-200/80 dark:border-teal-900/60",
-        bg: "bg-teal-50/35 dark:bg-teal-950/20",
-        iconColor: "text-teal-700 dark:text-teal-400",
-        dotColor: "bg-teal-600",
+        badge: "success" as const,
+        border: "border-[#CBD5E1] dark:border-slate-800 border-t-4 border-t-[#10B981]",
+        bg: "bg-white dark:bg-slate-900",
+        iconColor: "text-[#10B981] dark:text-emerald-400",
+        dotColor: "bg-[#10B981]",
       };
     case "metrics":
       return {

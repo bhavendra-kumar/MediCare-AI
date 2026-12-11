@@ -280,6 +280,8 @@ export interface UserProfileExtras {
   allergies: string;
   emergencyContact: string;
   address: string;
+  emailVerified: boolean;
+  verifiedAt: string;
 }
 
 const DEFAULT_PROFILE_EXTRAS: UserProfileExtras = {
@@ -289,6 +291,8 @@ const DEFAULT_PROFILE_EXTRAS: UserProfileExtras = {
   allergies: "",
   emergencyContact: "",
   address: "",
+  emailVerified: false,
+  verifiedAt: "",
 };
 
 export function getUserProfileExtras(email?: string): UserProfileExtras {

@@ -178,9 +178,9 @@ export function Settings() {
 
       {/* Appearance */}
       <Card>
-        <CardHeader className="border-b border-slate-100 dark:border-slate-800">
-          <CardTitle className="flex items-center gap-2">
-            <Sun className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Sun className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
             Appearance
           </CardTitle>
           <CardDescription>
@@ -201,10 +201,10 @@ export function Settings() {
                   type="button"
                   onClick={() => setTheme(opt.value)}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium transition-colors cursor-pointer",
+                    "flex items-center gap-2.5 rounded-full px-4 py-2.5 text-sm font-medium cursor-pointer",
                     active
-                      ? "border-teal-600 bg-teal-50/70 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                      ? "ios-glass-base ios-glass-primary"
+                      : "ios-glass-base ios-glass-light"
                   )}
                 >
                   <opt.icon className="h-4 w-4" />
@@ -218,9 +218,9 @@ export function Settings() {
 
       {/* Language Preference */}
       <Card>
-        <CardHeader className="border-b border-slate-100 dark:border-slate-800">
-          <CardTitle className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Globe className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
             Assistant Language
           </CardTitle>
           <CardDescription>
@@ -239,10 +239,10 @@ export function Settings() {
                   disabled={isSavingLang}
                   onClick={() => handleLanguageSelect(lang.code)}
                   className={cn(
-                    "rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium transition-colors cursor-pointer text-left",
+                    "rounded-full px-3.5 py-2.5 text-xs sm:text-sm font-medium cursor-pointer text-left",
                     active
-                      ? "border-teal-600 bg-teal-50/70 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                      ? "ios-glass-base ios-glass-primary"
+                      : "ios-glass-base ios-glass-light"
                   )}
                 >
                   {lang.label}
@@ -255,9 +255,9 @@ export function Settings() {
 
       {/* Account Profile Quick Edit */}
       <Card>
-        <CardHeader className="border-b border-slate-100 dark:border-slate-800">
-          <CardTitle className="flex items-center gap-2">
-            <UserIcon className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <UserIcon className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
             Account Identity
           </CardTitle>
           <CardDescription>
@@ -267,11 +267,11 @@ export function Settings() {
         <CardContent className="pt-5 space-y-5">
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
             <div className="relative">
-              <Avatar className="h-18 w-18 border border-slate-200 dark:border-slate-800">
+              <Avatar className="h-18 w-18 border border-[#CBD5E1] dark:border-slate-800">
                 <AvatarImage
                   src={isEditingProfile ? avatarPreview : user?.avatar || ""}
                 />
-                <AvatarFallback className="text-lg font-semibold bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                <AvatarFallback className="text-lg font-semibold bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
                   {initials}
                 </AvatarFallback>
               </Avatar>
@@ -286,7 +286,7 @@ export function Settings() {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Upload avatar"
-                className="absolute bottom-0 right-0 p-1.5 rounded-full bg-teal-600 text-white hover:bg-teal-700 transition-colors border-2 border-white dark:border-slate-900 cursor-pointer"
+                className="ios-glass-base ios-glass-primary absolute bottom-0 right-0 p-1.5 rounded-full cursor-pointer"
               >
                 <Camera className="h-3 w-3" />
               </button>
@@ -353,9 +353,9 @@ export function Settings() {
 
       {/* Security */}
       <Card>
-        <CardHeader className="border-b border-slate-100 dark:border-slate-800">
-          <CardTitle className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
+          <CardTitle className="font-display flex items-center gap-2">
+            <Shield className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
             Security
           </CardTitle>
           <CardDescription>

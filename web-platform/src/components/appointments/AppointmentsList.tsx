@@ -306,10 +306,10 @@ export function AppointmentsList() {
                 type="button"
                 onClick={() => setSelectedLanguage(lang)}
                 className={cn(
-                  "rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  "rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer",
                   selectedLanguage === lang
-                    ? "border-teal-600 bg-teal-600 text-white"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                    ? "ios-glass-base ios-glass-primary"
+                    : "ios-glass-base ios-glass-light"
                 )}
               >
                 {lang}
@@ -361,8 +361,8 @@ export function AppointmentsList() {
                   className="flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
                 >
                   <CardContent className="p-5 flex items-start gap-4">
-                    <Avatar className="h-14 w-14 border border-slate-200 dark:border-slate-800 shrink-0">
-                      <AvatarFallback className="bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-300 font-semibold text-base">
+                    <Avatar className="h-14 w-14 border border-[#CBD5E1] dark:border-slate-800 shrink-0">
+                      <AvatarFallback className="bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300 font-semibold text-base">
                         {initials || "DR"}
                       </AvatarFallback>
                     </Avatar>
@@ -370,10 +370,10 @@ export function AppointmentsList() {
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          <h3 className="font-display text-base font-semibold text-[#111827] dark:text-slate-100 truncate">
                             {doc.name}
                           </h3>
-                          <p className="text-xs font-medium text-teal-700 dark:text-teal-400 flex items-center gap-1.5 mt-0.5">
+                          <p className="text-xs font-medium text-[#2563EB] dark:text-blue-400 flex items-center gap-1.5 mt-0.5">
                             <Stethoscope className="h-3.5 w-3.5 shrink-0" />
                             {doc.specialty}
                           </p>
@@ -473,10 +473,10 @@ export function AppointmentsList() {
                       type="button"
                       onClick={() => setSelectedTime(slot)}
                       className={cn(
-                        "rounded-lg border py-1.5 text-xs font-medium tabular-nums transition-colors cursor-pointer",
+                        "rounded-full py-1.5 text-xs font-medium tabular-nums cursor-pointer",
                         selectedTime === slot
-                          ? "border-teal-600 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                          ? "ios-glass-base ios-glass-primary"
+                          : "ios-glass-base ios-glass-light"
                       )}
                     >
                       {slot}

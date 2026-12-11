@@ -30,16 +30,16 @@ export default function PublicLayout({
 
   if (isAuthPage) {
     return (
-      <div className="min-h-dvh bg-[#f8fafc] dark:bg-[#090e17] flex flex-col">
+      <div className="min-h-dvh dashboard-canvas flex flex-col">
         {children}
       </div>
     );
   }
 
   return (
-    <div className="min-h-dvh bg-[#f8fafc] dark:bg-[#090e17] text-slate-900 dark:text-slate-50 flex flex-col">
+    <div className="min-h-dvh dashboard-canvas text-[#111827] dark:text-slate-50 flex flex-col">
       {/* Header */}
-      <header className="sticky top-0 z-40 w-full border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-xs">
+      <header className="dashboard-header sticky top-0 z-40 w-full">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-8">
             <Link href="/" className="focus:outline-none">
@@ -59,8 +59,8 @@ export default function PublicLayout({
                     className={cn(
                       "text-sm font-medium transition-colors",
                       active
-                        ? "text-teal-700 dark:text-teal-400"
-                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                        ? "text-[#2563EB] dark:text-blue-400"
+                        : "text-[#64748B] hover:text-[#111827] dark:text-slate-400 dark:hover:text-slate-100"
                     )}
                   >
                     {item.label}
@@ -163,9 +163,9 @@ export default function PublicLayout({
       <main className="flex-1 w-full">{children}</main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f172a]">
+      <footer className="border-t border-[#CBD5E1] dark:border-slate-800 bg-white dark:bg-[#0f172a]">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-12">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-10 pb-10 border-b border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-10 pb-10 border-b border-slate-200/80 dark:border-slate-800">
             <div className="md:col-span-2 space-y-3">
               <BrandLogo />
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
@@ -184,22 +184,22 @@ export default function PublicLayout({
               </h3>
               <ul className="space-y-2.5 text-sm text-slate-600 dark:text-slate-400">
                 <li>
-                  <Link href="/chat" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/chat" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     AI Medical Assistant
                   </Link>
                 </li>
                 <li>
-                  <Link href="/reports" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/reports" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Medical Reports
                   </Link>
                 </li>
                 <li>
-                  <Link href="/skin-analysis" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/skin-analysis" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Skin Analysis
                   </Link>
                 </li>
                 <li>
-                  <Link href="/appointments" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/appointments" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Appointments
                   </Link>
                 </li>
@@ -207,27 +207,27 @@ export default function PublicLayout({
             </div>
 
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-slate-100 mb-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#111827] dark:text-slate-100 mb-3">
                 Company
               </h3>
-              <ul className="space-y-2.5 text-sm text-slate-600 dark:text-slate-400">
+              <ul className="space-y-2.5 text-sm text-[#64748B] dark:text-slate-400">
                 <li>
-                  <Link href="/about" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/about" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     About Us
                   </Link>
                 </li>
                 <li>
-                  <Link href="/privacy" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/privacy" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Privacy Policy
                   </Link>
                 </li>
                 <li>
-                  <Link href="/terms" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/terms" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Terms of Service
                   </Link>
                 </li>
                 <li>
-                  <Link href="/contact" className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors">
+                  <Link href="/contact" className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors">
                     Contact
                   </Link>
                 </li>

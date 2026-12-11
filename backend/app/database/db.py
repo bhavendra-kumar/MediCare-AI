@@ -1,9 +1,9 @@
 from pymongo import MongoClient
 import os
 
-from dotenv import load_dotenv
+from app.config.settings import load_backend_env
 
-load_dotenv()
+load_backend_env()
 
 client = MongoClient(
     os.getenv("MONGO_URI")

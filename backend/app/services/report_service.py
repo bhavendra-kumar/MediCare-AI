@@ -1,9 +1,7 @@
-from app.services.gemini_service import model
+from app.services.gemini_service import generate_text
 
-def analyze_medical_report(
-    report_text: str
-):
 
+def analyze_medical_report(report_text: str) -> str:
     prompt = f"""
     You are MediCare AI.
 
@@ -22,8 +20,4 @@ def analyze_medical_report(
     Keep response simple and safe.
     """
 
-    response = model.generate_content(
-        prompt
-    )
-
-    return response.text
+    return generate_text(prompt)

@@ -154,7 +154,7 @@ function renderFormattedMessage(content: string) {
         if (isBullet) {
           return (
             <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="mt-2 h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 shrink-0" />
+              <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[#2563EB] dark:bg-blue-400 shrink-0" />
               <span>{formatted}</span>
             </div>
           );
@@ -539,7 +539,7 @@ export function ChatInterface() {
           className="w-full justify-start"
           size="sm"
         >
-          <Plus className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+          <Plus className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
           New Conversation
         </Button>
       </div>
@@ -560,10 +560,10 @@ export function ChatInterface() {
                 key={thread.id}
                 onClick={() => handleSelectThread(thread)}
                 className={cn(
-                  "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer transition-colors",
+                  "group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer transition-colors",
                   isActive
-                    ? "bg-teal-50 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800/70"
+                    ? "bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] dark:bg-blue-950/60 dark:text-blue-200 dark:border-blue-800/60"
+                    : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#111827] dark:text-slate-400 dark:hover:bg-slate-800/70"
                 )}
               >
                 <span className="truncate flex-1">{thread.title}</span>
@@ -584,9 +584,9 @@ export function ChatInterface() {
   );
 
   return (
-    <div className="flex flex-1 min-h-0 w-full bg-[#f8fafc] dark:bg-[#090e17] relative">
+    <div className="flex flex-1 min-h-0 w-full dashboard-canvas relative">
       {/* Desktop Conversation Sidebar */}
-      <aside className="hidden md:flex md:w-64 lg:w-72 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f172a] shrink-0">
+      <aside className="hidden md:flex md:w-64 lg:w-72 flex-col border-r border-[#CBD5E1] dark:border-slate-800 bg-white dark:bg-[#0f172a] shrink-0">
         {threadListContent}
       </aside>
 
@@ -616,7 +616,7 @@ export function ChatInterface() {
       {/* Main Conversation Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Chat Sub-header */}
-        <div className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f172a] px-4 sm:px-6 flex items-center justify-between gap-3">
+        <div className="h-14 shrink-0 border-b border-[#CBD5E1] dark:border-slate-800 bg-white/95 dark:bg-[#0f172a] px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Button
               variant="ghost"
@@ -627,27 +627,27 @@ export function ChatInterface() {
             >
               <History className="h-4 w-4" />
             </Button>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border border-teal-200/60 dark:border-teal-800/60">
+            <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
               <Bot className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                <h1 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
                   MediCare AI Assistant
                 </h1>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#059669] dark:text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
                   Ready
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
                 Powered by Gemini medical guidance &amp; safety triage
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-2.5 py-1">
+            <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-[#CBD5E1] dark:border-slate-800 bg-[#F1F5F9] dark:bg-slate-900 px-3 py-1">
               <Globe className="h-3.5 w-3.5 text-slate-400" />
               <select
                 aria-label="Assistant language"
@@ -684,25 +684,25 @@ export function ChatInterface() {
             {messages.length === 0 ? (
               <div className="py-8 sm:py-12 space-y-8">
                 <div className="text-center max-w-lg mx-auto space-y-3">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-teal-200/80 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 border border-[#C7D2FE] dark:border-indigo-800">
                     <Bot className="h-6 w-6" />
                   </div>
-                  <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                  <h2 className="font-display text-xl font-bold tracking-tight text-[#111827] dark:text-slate-100">
                     How can I help with your health today?
                   </h2>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                  <p className="text-sm text-[#64748B] dark:text-slate-400 leading-relaxed">
                     Describe symptoms, ask about terminology in your lab
                     reports, or attach a report from your history for context.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {SUGGESTED_PROMPTS.map((prompt, i) => (
                     <button
                       key={i}
                       type="button"
                       onClick={() => setInput(prompt)}
-                      className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 hover:border-teal-500/60 hover:bg-teal-50/30 dark:hover:bg-teal-950/20 transition-colors cursor-pointer"
+                      className="dashboard-card text-left p-4 text-xs sm:text-sm text-[#111827] dark:text-slate-200 hover:border-[#2563EB]/60 transition-all cursor-pointer"
                     >
                       {prompt}
                     </button>
@@ -726,7 +726,7 @@ export function ChatInterface() {
                           <User className="h-4 w-4" />
                         </AvatarFallback>
                       ) : (
-                        <AvatarFallback className="bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-400">
+                        <AvatarFallback className="bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
                           <Bot className="h-4 w-4" />
                         </AvatarFallback>
                       )}
@@ -763,7 +763,7 @@ export function ChatInterface() {
                                 </>
                               ) : (
                                 <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
-                                  <FileText className="h-4 w-4 text-teal-600 shrink-0" />
+                                  <FileText className="h-4 w-4 text-[#2563EB] shrink-0" />
                                   <span className="truncate">{att.name}</span>
                                 </div>
                               )}
@@ -776,8 +776,8 @@ export function ChatInterface() {
                         className={cn(
                           "rounded-2xl px-4 py-3",
                           isUser
-                            ? "bg-[#0f172a] text-white dark:bg-teal-700 rounded-tr-sm"
-                            : "bg-white border border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-200 rounded-tl-sm shadow-2xs"
+                            ? "bg-[#0F172A] text-white dark:bg-[#2563EB] rounded-tr-sm shadow-xs"
+                            : "dashboard-card text-[#111827] dark:text-slate-200 rounded-tl-sm"
                         )}
                       >
                         {isUser ? (
@@ -800,13 +800,13 @@ export function ChatInterface() {
 
             {isLoading && (
               <div className="flex gap-3 sm:gap-4">
-                <Avatar className="h-8 w-8 shrink-0 border border-slate-200 dark:border-slate-800">
-                  <AvatarFallback className="bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-400">
+                <Avatar className="h-8 w-8 shrink-0 border border-[#CBD5E1] dark:border-slate-800">
+                  <AvatarFallback className="bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
                     <Bot className="h-4 w-4" />
                   </AvatarFallback>
                 </Avatar>
-                <div className="rounded-2xl rounded-tl-sm border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center gap-2.5 text-xs text-slate-500">
-                  <span className="h-3.5 w-3.5 rounded-full border-2 border-teal-600 border-t-transparent animate-spin" />
+                <div className="dashboard-card rounded-tl-sm px-4 py-3 flex items-center gap-2.5 text-xs text-[#64748B]">
+                  <span className="h-3.5 w-3.5 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin" />
                   Reviewing symptoms and clinical guidance...
                 </div>
               </div>
@@ -817,7 +817,7 @@ export function ChatInterface() {
         </div>
 
         {/* Input Composer */}
-        <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f172a] px-4 py-3 sm:px-6">
+        <div className="shrink-0 border-t border-[#CBD5E1] dark:border-slate-800 bg-white/95 dark:bg-[#0f172a] px-4 py-3 sm:px-6">
           <div className="mx-auto max-w-3xl space-y-2.5">
             {/* Context & Attachment Bar */}
             {(selectedReport || attachments.length > 0 || showReportPicker) && (
@@ -854,10 +854,10 @@ export function ChatInterface() {
                                 setShowReportPicker(false);
                               }}
                               className={cn(
-                                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                                "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium cursor-pointer",
                                 active
-                                  ? "border-teal-600 bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-300"
-                                  : "border-slate-200 bg-white text-slate-700 hover:border-teal-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                  ? "ios-glass-base ios-glass-primary"
+                                  : "ios-glass-base ios-glass-light"
                               )}
                             >
                               <FileText className="h-3 w-3" />
@@ -876,13 +876,13 @@ export function ChatInterface() {
                 {(selectedReport || attachments.length > 0) && (
                   <div className="flex flex-wrap items-center gap-2">
                     {selectedReport && (
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/60 px-2.5 py-1 text-xs font-medium text-teal-800 dark:text-teal-300">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#BFDBFE] dark:border-blue-800 bg-[#EFF6FF] dark:bg-blue-950/60 px-3 py-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-300">
                         <FileText className="h-3.5 w-3.5" />
                         Context: {selectedReport.filename}
                         <button
                           type="button"
                           onClick={() => setSelectedReport(null)}
-                          className="ml-1 hover:text-teal-950 cursor-pointer"
+                          className="ml-1 hover:text-[#111827] cursor-pointer"
                           aria-label="Remove report context"
                         >
                           <X className="h-3 w-3" />
@@ -893,12 +893,12 @@ export function ChatInterface() {
                     {attachments.map((att) => (
                       <span
                         key={att.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#CBD5E1] dark:border-slate-700 bg-[#F1F5F9] dark:bg-slate-800 px-3 py-1 text-xs text-[#111827] dark:text-slate-300"
                       >
                         {att.type === "image" ? (
-                          <ImageIcon className="h-3.5 w-3.5 text-teal-600" />
+                          <ImageIcon className="h-3.5 w-3.5 text-[#4F46E5]" />
                         ) : (
-                          <FileText className="h-3.5 w-3.5 text-teal-600" />
+                          <FileText className="h-3.5 w-3.5 text-[#4F46E5]" />
                         )}
                         <span className="max-w-40 truncate">
                           {att.name}
@@ -920,7 +920,7 @@ export function ChatInterface() {
 
             <form
               onSubmit={handleFormSubmit}
-              className="flex items-end gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 p-2 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-600/15 transition-all"
+              className="dashboard-inner-box flex items-end gap-2 p-2 focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20 transition-all"
             >
               <input
                 type="file"
@@ -948,7 +948,7 @@ export function ChatInterface() {
                   className={cn(
                     "h-9 w-9",
                     (showReportPicker || selectedReport) &&
-                      "text-teal-700 bg-teal-50 dark:bg-teal-950/60 dark:text-teal-400"
+                      "text-[#2563EB] bg-[#EFF6FF] dark:bg-blue-950/60 dark:text-blue-400"
                   )}
                 >
                   <FileText className="h-4 w-4" />

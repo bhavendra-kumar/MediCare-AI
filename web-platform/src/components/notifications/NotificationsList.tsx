@@ -272,38 +272,38 @@ export function NotificationsList() {
                     className={cn(
                       "p-4 sm:p-5 flex items-start justify-between gap-4 transition-colors cursor-pointer",
                       isUnread
-                        ? "bg-teal-50/35 hover:bg-teal-50/60 dark:bg-teal-950/15 dark:hover:bg-teal-950/25"
-                        : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                        ? "bg-[#EFF6FF]/60 hover:bg-[#EFF6FF] dark:bg-blue-950/20 dark:hover:bg-blue-950/30"
+                        : "hover:bg-[#F1F5F9]/70 dark:hover:bg-slate-800/40"
                     )}
                   >
                     <div className="flex items-start gap-3.5 min-w-0">
                       <div
                         className={cn(
-                          "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border",
+                          "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border",
                           isUnread
-                            ? "border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-400"
-                            : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+                            ? "border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5] dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            : "border-[#CBD5E1] bg-[#F1F5F9] text-[#64748B] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
                         )}
                       >
                         <Icon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          <h3 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100">
                             {item.title}
                           </h3>
                           {isUnread && (
-                            <span className="h-2 w-2 rounded-full bg-teal-600 dark:bg-teal-400" />
+                            <span className="h-2 w-2 rounded-full bg-[#2563EB] dark:bg-blue-400" />
                           )}
                         </div>
-                        <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
+                        <p className="mt-0.5 text-sm text-[#64748B] dark:text-slate-400">
                           {item.description}
                         </p>
                         {item.href && (
                           <Link
                             href={item.href}
                             onClick={(e) => e.stopPropagation()}
-                            className="mt-2 inline-block text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                            className="mt-2 inline-block text-xs font-semibold text-[#2563EB] hover:underline dark:text-blue-400"
                           >
                             View details →
                           </Link>

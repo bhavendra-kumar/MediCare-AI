@@ -32,24 +32,20 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     const Comp = asChild ? Slot : "button";
 
     const variants = {
-      default:
-        "bg-teal-600 text-white hover:bg-teal-700 active:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 shadow-xs",
-      primary:
-        "bg-[#0f172a] text-white hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-500 shadow-xs",
+      default: "ios-glass-base ios-glass-primary rounded-full font-semibold",
+      primary: "ios-glass-base ios-glass-primary rounded-full font-semibold",
       destructive:
-        "bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-600 dark:hover:bg-rose-500 shadow-xs",
-      outline:
-        "border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800/80 shadow-2xs",
-      secondary:
-        "bg-slate-100 text-slate-900 hover:bg-slate-200/80 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700/80",
+        "ios-glass-base bg-rose-600/90 hover:bg-rose-700 text-white border border-white/30 rounded-full shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.45),0_8px_18px_-4px_rgba(225,29,72,0.32)]",
+      outline: "ios-glass-base ios-glass-light rounded-full font-medium",
+      secondary: "ios-glass-base ios-glass-light rounded-full font-medium",
       ghost:
-        "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/80 dark:hover:text-slate-100",
-      link: "text-teal-700 underline-offset-4 hover:underline dark:text-teal-400",
+        "rounded-full text-slate-600 hover:bg-slate-200/70 hover:text-[#111827] dark:text-slate-400 dark:hover:bg-slate-800/80 dark:hover:text-slate-100",
+      link: "text-[#2563EB] underline-offset-4 hover:underline dark:text-blue-400",
     };
 
     const sizes = {
-      default: "h-10 px-4 py-2 text-sm",
-      sm: "h-8.5 px-3 text-xs",
+      default: "h-10 px-5 py-2 text-sm",
+      sm: "h-8.5 px-3.5 text-xs",
       lg: "h-11 px-6 text-sm",
       icon: "h-9 w-9",
     };
@@ -57,7 +53,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <Comp
         className={cn(
-          "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
+          "inline-flex items-center justify-center gap-2 whitespace-nowrap font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
           variants[variant],
           sizes[size],
           className

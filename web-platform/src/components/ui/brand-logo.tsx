@@ -1,4 +1,5 @@
 import React from "react";
+import Image from "next/image";
 import { cn } from "@/lib/utils";
 
 export function BrandLogo({
@@ -14,52 +15,60 @@ export function BrandLogo({
 }) {
   const boxSize =
     size === "sm"
-      ? "h-7 w-7 rounded-lg"
+      ? "h-7 w-7 rounded-lg p-0.5"
       : size === "lg"
-      ? "h-10 w-10 rounded-xl"
-      : "h-9 w-9 rounded-xl";
-
-  const iconSize =
-    size === "sm" ? "h-4 w-4" : size === "lg" ? "h-5 w-5" : "h-4.5 w-4.5";
+      ? "h-11 w-11 rounded-xl p-1"
+      : "h-9 w-9 rounded-xl p-0.5";
 
   const textSize =
-    size === "sm" ? "text-sm" : size === "lg" ? "text-xl" : "text-[17px]";
+    size === "sm" ? "text-[15px]" : size === "lg" ? "text-[22px]" : "text-[18px]";
+
+  const aiPillSize =
+    size === "sm"
+      ? "text-[9px] px-1.5 py-0.5"
+      : size === "lg"
+      ? "text-[12px] px-2 py-0.5"
+      : "text-[10px] px-1.5 py-0.5";
 
   return (
     <div className={cn("inline-flex items-center gap-2.5", className)}>
       <span
         className={cn(
-          "relative inline-flex items-center justify-center shrink-0 bg-linear-to-br from-[#2563EB] to-[#10B981] text-white shadow-xs",
+          "relative inline-flex items-center justify-center shrink-0 overflow-hidden",
+          inverted
+            ? "bg-white/95 border border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,1),0_2px_8px_rgba(0,0,0,0.22)]"
+            : "bg-white border border-slate-200/80 shadow-2xs",
           boxSize
         )}
       >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={iconSize}
-          aria-hidden="true"
-        >
-          <path d="M12 5v14M5 12h14" />
-          <path d="M3 12h4l2-4 4 8 2-4h6" strokeOpacity="0.45" strokeWidth="1.5" />
-        </svg>
+        <Image
+          src="/logo.png"
+          alt="MediCare AI logo"
+          width={44}
+          height={44}
+          unoptimized
+          className="h-full w-full object-contain"
+          priority
+        />
       </span>
       {showText && (
         <span
           className={cn(
-            "font-display font-bold tracking-tight leading-none",
+            "inline-flex items-center gap-1.5 font-display font-extrabold tracking-tight leading-none",
             textSize,
-            inverted ? "text-white" : "text-[#111827] dark:text-slate-50"
+            inverted
+              ? "text-white drop-shadow-[0_1px_10px_rgba(96,165,250,0.3)]"
+              : "text-[#0F172A] dark:text-slate-50"
           )}
         >
-          MediCare{" "}
+          <span>MediCare</span>
           <span
             className={cn(
-              "font-bold",
-              inverted ? "text-[#60A5FA]" : "text-[#2563EB] dark:text-blue-400"
+              "inline-flex items-center justify-center rounded-md font-extrabold uppercase tracking-wider leading-none",
+              aiPillSize,
+              inverted
+                ? "bg-[#2563EB] text-white border border-[#60A5FA]/50 shadow-[0_0_12px_rgba(37,99,235,0.55)]"
+                : "bg-[#2563EB] text-white shadow-[0_2px_8px_rgba(37,99,235,0.3)]"
             )}
           >
             AI

@@ -204,7 +204,7 @@ export function SkinAnalysisFeature() {
                 </>
               ) : (
                 <div className="p-6 text-center space-y-3">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
                     <Camera className="h-6 w-6" />
                   </div>
                   <div>
@@ -274,7 +274,7 @@ export function SkinAnalysisFeature() {
             <Card className="flex-1">
               <CardHeader className="border-b border-slate-100 dark:border-slate-800">
                 <CardTitle className="flex items-center gap-2">
-                  <span className="h-4 w-4 rounded-full border-2 border-teal-600 border-t-transparent animate-spin" />
+                  <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin" />
                   Evaluating Visual Features
                 </CardTitle>
                 <CardDescription>
@@ -319,16 +319,16 @@ export function SkinAnalysisFeature() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4">
-                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <div className="dashboard-inner-box p-4">
+                      <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-slate-400">
                         <span>Model Confidence</span>
-                        <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                        <span className="font-semibold text-[#111827] dark:text-slate-100 tabular-nums">
                           {formatConfidence(result.confidence)}
                         </span>
                       </div>
                       <div className="mt-2.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
+                          className="h-full rounded-full bg-[#10B981]"
                           style={{
                             width: `${normalizeConfidencePercent(
                               result.confidence
@@ -338,21 +338,21 @@ export function SkinAnalysisFeature() {
                       </div>
                     </div>
 
-                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 flex flex-col justify-center">
-                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                    <div className="dashboard-inner-box p-4 flex flex-col justify-center">
+                      <span className="text-xs text-[#64748B] dark:text-slate-400">
                         Assessed Severity
                       </span>
-                      <span className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-100">
+                      <span className="mt-1 text-base font-semibold text-[#111827] dark:text-slate-100">
                         {result.severity}
                       </span>
                     </div>
                   </div>
 
                   <div>
-                    <p className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-2">
+                    <p className="text-xs font-medium uppercase tracking-wider text-[#64748B] mb-2">
                       Clinical Recommendations
                     </p>
-                    <div className="rounded-xl border border-teal-200/80 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20 p-4 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+                    <div className="dashboard-inner-box border-l-4 border-l-[#10B981] p-4 text-sm leading-relaxed text-[#111827] dark:text-slate-300">
                       {result.recommendation}
                     </div>
                   </div>

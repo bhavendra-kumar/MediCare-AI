@@ -103,7 +103,7 @@ const TypographyBlockquote = React.forwardRef<
   return (
     <blockquote
       ref={ref}
-      className={cn("mt-4 border-l-2 border-teal-600 pl-4 italic text-slate-600 dark:text-slate-300", className)}
+      className={cn("mt-4 border-l-2 border-[#2563EB] pl-4 italic text-[#64748B] dark:text-slate-300", className)}
       {...props}
     >
       {children}

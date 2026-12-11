@@ -61,6 +61,13 @@ async def analyze_skin(
             "success": True,
             "analysis": analysis,
         }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "message": str(e) or "Failed to analyze skin image. Please try again."
+        }
     finally:
         # Clean up temporary uploaded file
         if os.path.exists(file_path):

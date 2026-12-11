@@ -21,10 +21,10 @@ export default function ProtectedRoute({
 
   if (isLoading || !isAuthenticated) {
     return (
-      <div className="min-h-dvh w-full bg-slate-50 dark:bg-[#090e17] flex flex-col items-center justify-center gap-4">
+      <div className="min-h-dvh w-full dashboard-canvas flex flex-col items-center justify-center gap-4">
         <BrandLogo size="lg" />
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-          <span className="h-3.5 w-3.5 rounded-full border-2 border-teal-600 border-t-transparent animate-spin" />
+        <div className="flex items-center gap-2 text-xs font-medium text-[#64748B] dark:text-slate-400">
+          <span className="h-3.5 w-3.5 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin" />
           Verifying secure session...
         </div>
       </div>
