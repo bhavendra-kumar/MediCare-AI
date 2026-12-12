@@ -1,3 +1,4 @@
+import threading
 import uuid
 from contextlib import asynccontextmanager
 
@@ -29,7 +30,11 @@ logger = get_logger("main")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ensure_indexes()
+    threading.Thread(
+        target=ensure_indexes,
+        daemon=True,
+        name="mongo-indexes-init",
+    ).start()
     yield
 
 
