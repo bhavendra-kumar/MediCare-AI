@@ -1,4 +1,5 @@
 import axios from "axios";
+import { getStoredLanguage, hasExplicitLanguagePreference } from "@/lib/clinical";
 
 // Next.js public env var (replaces import.meta.env.VITE_API_URL)
 const baseURL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -16,6 +17,17 @@ api.interceptors.request.use(
     const token = localStorage.getItem("token");
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    try {
+      const rawUser = localStorage.getItem("user");
+      const userEmail = rawUser ? JSON.parse(rawUser)?.email : undefined;
+      if (hasExplicitLanguagePreference(userEmail)) {
+        config.headers["X-User-Language"] = getStoredLanguage(userEmail);
+      }
+    } catch {
+      if (hasExplicitLanguagePreference()) {
+        config.headers["X-User-Language"] = getStoredLanguage();
+      }
     }
     return config;
   },

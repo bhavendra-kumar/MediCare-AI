@@ -1,8 +1,7 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import {
-  Camera,
   Eye,
   EyeOff,
   Globe,
@@ -11,7 +10,6 @@ import {
   Moon,
   Shield,
   Sun,
-  User as UserIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/services/api";
@@ -27,7 +25,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import {
   SUPPORTED_LANGUAGES,
   getStoredLanguage,
@@ -37,12 +35,7 @@ import { cn } from "@/lib/utils";
 
 export function Settings() {
   const { theme, setTheme } = useTheme();
-  const { user, updateUser, logout } = useAuth();
-
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
-  const [name, setName] = useState(user?.name || "");
-  const [bio, setBio] = useState(user?.bio || "");
-  const [avatarPreview, setAvatarPreview] = useState(user?.avatar || "");
+  const { user, logout } = useAuth();
 
   const [language, setLanguage] = useState(() => getStoredLanguage(user?.email));
   const [isSavingLang, setIsSavingLang] = useState(false);
@@ -53,50 +46,31 @@ export function Settings() {
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    | { type: "theme"; value: "light" | "dark" | "system"; label: string }
+    | { type: "language"; code: string; label: string }
+    | { type: "password" }
+    | { type: "logout" }
+    | null
+  >(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const handleEditProfile = () => {
-    setName(user?.name || "");
-    setBio(user?.bio || "");
-    setAvatarPreview(user?.avatar || "");
-    setIsEditingProfile(true);
+  const handleThemeSelect = (nextTheme: "light" | "dark" | "system", label: string) => {
+    if (nextTheme === theme) return;
+    setPendingAction({ type: "theme", value: nextTheme, label });
   };
 
-  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error("File is too large. Max size is 2MB.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setAvatarPreview(reader.result as string);
-      setIsEditingProfile(true);
-      toast.success("Photo preview ready. Save profile changes to apply.");
-    };
-    reader.readAsDataURL(file);
+  const handleSignOut = () => {
+    setPendingAction({ type: "logout" });
   };
 
-  const handleSaveProfile = () => {
-    if (!name.trim()) {
-      toast.error("Name cannot be empty");
-      return;
-    }
-    updateUser({ name: name.trim(), bio, avatar: avatarPreview });
-    setIsEditingProfile(false);
-    toast.success("Profile updated successfully");
+  const handleLanguageSelect = (langCode: string) => {
+    if (langCode === language) return;
+    const label =
+      SUPPORTED_LANGUAGES.find((l) => l.code === langCode)?.label || langCode;
+    setPendingAction({ type: "language", code: langCode, label });
   };
 
-  const handleCancelProfile = () => {
-    setIsEditingProfile(false);
-    setName(user?.name || "");
-    setBio(user?.bio || "");
-    setAvatarPreview(user?.avatar || "");
-  };
-
-  const handleLanguageSelect = async (langCode: string) => {
+  const executeLanguageSave = async (langCode: string) => {
     setLanguage(langCode);
     setStoredLanguage(langCode, user?.email);
     setIsSavingLang(true);
@@ -105,7 +79,7 @@ export function Settings() {
         language: langCode,
         email: user?.email || undefined,
       });
-      toast.success("Language preference updated");
+      toast.success("Language preference saved");
     } catch {
       toast.success("Language preference saved locally");
     } finally {
@@ -113,7 +87,7 @@ export function Settings() {
     }
   };
 
-  const handleUpdatePassword = async () => {
+  const handleUpdatePassword = () => {
     if (newPassword.length < 8) {
       toast.error("New password must be at least 8 characters long.");
       return;
@@ -133,7 +107,10 @@ export function Settings() {
       toast.error("Passwords do not match.");
       return;
     }
+    setPendingAction({ type: "password" });
+  };
 
+  const executePasswordSave = async () => {
     setIsUpdatingPassword(true);
     try {
       if (user?.email) {
@@ -149,7 +126,7 @@ export function Settings() {
       setNewPassword("");
       setConfirmPassword("");
       setIsEditingPassword(false);
-      toast.success("Password updated successfully");
+      toast.success("Password saved successfully");
     } catch {
       toast.error("Could not update password. Please try again.");
     } finally {
@@ -157,12 +134,25 @@ export function Settings() {
     }
   };
 
-  const initials = (user?.name || "U")
-    .split(" ")
-    .map((p) => p[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
+  const handleConfirmPending = async () => {
+    const action = pendingAction;
+    if (!action) return;
+    if (action.type === "theme") {
+      setTheme(action.value);
+      toast.success(`Appearance saved (${action.label})`);
+      setPendingAction(null);
+    } else if (action.type === "language") {
+      setPendingAction(null);
+      await executeLanguageSave(action.code);
+    } else if (action.type === "password") {
+      await executePasswordSave();
+      setPendingAction(null);
+    } else if (action.type === "logout") {
+      setPendingAction(null);
+      toast.success("Signed out successfully");
+      logout();
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-10">
@@ -171,8 +161,7 @@ export function Settings() {
           Settings
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Configure appearance, AI language preferences, account profile, and
-          security.
+          Configure appearance, AI language preferences, and security.
         </p>
       </div>
 
@@ -199,7 +188,7 @@ export function Settings() {
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setTheme(opt.value)}
+                  onClick={() => handleThemeSelect(opt.value, opt.label)}
                   className={cn(
                     "flex items-center gap-2.5 rounded-full px-4 py-2.5 text-sm font-medium cursor-pointer",
                     active
@@ -253,104 +242,6 @@ export function Settings() {
         </CardContent>
       </Card>
 
-      {/* Account Profile Quick Edit */}
-      <Card>
-        <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
-          <CardTitle className="font-display flex items-center gap-2">
-            <UserIcon className="h-4 w-4 text-[#2563EB] dark:text-blue-400" />
-            Account Identity
-          </CardTitle>
-          <CardDescription>
-            Update your display name, health bio, and avatar.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5 space-y-5">
-          <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
-            <div className="relative">
-              <Avatar className="h-18 w-18 border border-[#CBD5E1] dark:border-slate-800">
-                <AvatarImage
-                  src={isEditingProfile ? avatarPreview : user?.avatar || ""}
-                />
-                <AvatarFallback className="text-lg font-semibold bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950 dark:text-indigo-300">
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-              <input
-                type="file"
-                ref={fileInputRef}
-                hidden
-                accept="image/png, image/jpeg, image/gif"
-                onChange={handleAvatarChange}
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Upload avatar"
-                className="ios-glass-base ios-glass-primary absolute bottom-0 right-0 p-1.5 rounded-full cursor-pointer"
-              >
-                <Camera className="h-3 w-3" />
-              </button>
-            </div>
-            <div className="text-center sm:text-left">
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Profile Photo
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                JPG, PNG, or GIF up to 2 MB.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="settings-name">Full Name</Label>
-              <Input
-                id="settings-name"
-                value={isEditingProfile ? name : user?.name || ""}
-                onChange={(e) => setName(e.target.value)}
-                disabled={!isEditingProfile}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="settings-email">Email Address</Label>
-              <Input
-                id="settings-email"
-                type="email"
-                value={user?.email || ""}
-                disabled
-              />
-            </div>
-
-            <div className="space-y-1.5 md:col-span-2">
-              <Label htmlFor="settings-bio">Health Note / Bio</Label>
-              <Input
-                id="settings-bio"
-                value={isEditingProfile ? bio : user?.bio || ""}
-                onChange={(e) => setBio(e.target.value)}
-                placeholder="Brief health note or personal preferences..."
-                disabled={!isEditingProfile}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2.5">
-            {!isEditingProfile ? (
-              <Button variant="outline" onClick={handleEditProfile}>
-                Edit Profile
-              </Button>
-            ) : (
-              <>
-                <Button onClick={handleSaveProfile}>Save Changes</Button>
-                <Button variant="outline" onClick={handleCancelProfile}>
-                  Cancel
-                </Button>
-              </>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Security */}
       <Card>
         <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
@@ -375,7 +266,10 @@ export function Settings() {
               </div>
               <Button
                 variant="outline"
-                onClick={() => setIsEditingPassword(true)}
+                onClick={() => {
+                  setIsEditingPassword(true);
+                  toast.info("Editing password. Enter and confirm your new password.");
+                }}
               >
                 Change Password
               </Button>
@@ -445,6 +339,7 @@ export function Settings() {
                     setNewPassword("");
                     setConfirmPassword("");
                     setIsEditingPassword(false);
+                    toast.info("Password changes discarded");
                   }}
                 >
                   Cancel
@@ -467,11 +362,42 @@ export function Settings() {
               End your authenticated session on this browser.
             </p>
           </div>
-          <Button variant="destructive" size="sm" onClick={logout}>
+          <Button variant="destructive" size="sm" onClick={handleSignOut}>
             Sign Out
           </Button>
         </CardContent>
       </Card>
+
+      <ConfirmAlertDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction?.type === "logout"
+            ? "Sign out of MediCare AI?"
+            : pendingAction?.type === "password"
+            ? "Save new password?"
+            : pendingAction?.type === "language"
+            ? "Save assistant language?"
+            : "Save appearance setting?"
+        }
+        description={
+          pendingAction?.type === "logout"
+            ? "You will need to sign in again to access your medical records."
+            : pendingAction?.type === "password"
+            ? "Are you sure you want to update your account password?"
+            : pendingAction?.type === "language"
+            ? `Switch AI medical explanations and responses to ${pendingAction.label}?`
+            : pendingAction?.type === "theme"
+            ? `Switch your display appearance to ${pendingAction.label}?`
+            : ""
+        }
+        confirmLabel={
+          pendingAction?.type === "logout" ? "Sign Out" : "Confirm & Save"
+        }
+        variant={pendingAction?.type === "logout" ? "destructive" : "default"}
+        isLoading={isUpdatingPassword || isSavingLang}
+        onConfirm={handleConfirmPending}
+        onCancel={() => setPendingAction(null)}
+      />
     </div>
   );
 }

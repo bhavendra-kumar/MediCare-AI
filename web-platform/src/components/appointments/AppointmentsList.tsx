@@ -22,6 +22,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 
 interface Doctor {
@@ -132,6 +133,9 @@ export function AppointmentsList() {
     return matchesLang && matchesQuery;
   });
 
+  const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+
   const selectedDoctor = bookingModal
     ? doctorsList.find((d) => d.id === bookingModal)
     : null;
@@ -183,19 +187,28 @@ export function AppointmentsList() {
     }
   };
 
-  const handleCancelAppointment = async (appointmentId: string) => {
+  const handleCancelAppointment = (appointmentId: string) => {
+    setCancelTargetId(appointmentId);
+  };
+
+  const confirmCancelAppointment = async () => {
+    if (!cancelTargetId) return;
+    setIsCancelling(true);
     try {
-      const res = await api.delete(`/appointments/${appointmentId}`);
+      const res = await api.delete(`/appointments/${cancelTargetId}`);
       if (res.data?.success) {
         toast.success("Appointment cancelled");
         setAppointments((prev) =>
-          prev.filter((a) => a._id !== appointmentId)
+          prev.filter((a) => a._id !== cancelTargetId)
         );
       } else {
         toast.error(res.data?.message || "Failed to cancel appointment");
       }
     } catch {
       toast.error("Failed to cancel appointment");
+    } finally {
+      setIsCancelling(false);
+      setCancelTargetId(null);
     }
   };
 
@@ -507,6 +520,17 @@ export function AppointmentsList() {
           </div>
         </div>
       )}
+
+      <ConfirmAlertDialog
+        open={cancelTargetId !== null}
+        title="Cancel appointment?"
+        description="Are you sure you want to cancel and remove this scheduled consultation?"
+        confirmLabel="Cancel Appointment"
+        variant="destructive"
+        isLoading={isCancelling}
+        onConfirm={confirmCancelAppointment}
+        onCancel={() => setCancelTargetId(null)}
+      />
     </div>
   );
 }

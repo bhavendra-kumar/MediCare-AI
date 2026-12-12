@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import {
   AnalysisContent,
   IndicatorList,
@@ -300,6 +301,8 @@ export function ReportsList() {
   const [scanAnalysis, setScanAnalysis] = useState("");
   const [scanFileUrl, setScanFileUrl] = useState("");
   const [isDragging, setIsDragging] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -318,17 +321,26 @@ export function ReportsList() {
     fetchHistory();
   }, []);
 
-  const handleDeleteReport = async (filename: string) => {
+  const handleDeleteReport = (filename: string) => {
+    setDeleteTarget(filename);
+  };
+
+  const confirmDeleteReport = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
     try {
-      const res = await api.delete(`/reports/${encodeURIComponent(filename)}`);
+      const res = await api.delete(`/reports/${encodeURIComponent(deleteTarget)}`);
       if (res.data?.success) {
         toast.success("Report deleted");
-        setReports((prev) => prev.filter((r) => r.filename !== filename));
+        setReports((prev) => prev.filter((r) => r.filename !== deleteTarget));
       } else {
         toast.error(res.data?.message || "Failed to delete report");
       }
     } catch {
       toast.error("Failed to delete report");
+    } finally {
+      setIsDeleting(false);
+      setDeleteTarget(null);
     }
   };
 
@@ -380,8 +392,11 @@ export function ReportsList() {
         );
       }
     } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { detail?: string; message?: string } } };
       const msg =
-        err instanceof Error ? err.message : "Failed to analyze report.";
+        axiosErr?.response?.data?.detail ||
+        axiosErr?.response?.data?.message ||
+        (err instanceof Error ? err.message : "Failed to analyze report.");
       toast.error(msg);
       setScanPhase("idle");
       setScanFilename("");
@@ -564,6 +579,21 @@ export function ReportsList() {
           ))}
         </div>
       )}
+
+      <ConfirmAlertDialog
+        open={deleteTarget !== null}
+        title="Delete medical report?"
+        description={
+          deleteTarget
+            ? `Are you sure you want to permanently delete "${deleteTarget}" and its AI analysis?`
+            : ""
+        }
+        confirmLabel="Delete Report"
+        variant="destructive"
+        isLoading={isDeleting}
+        onConfirm={confirmDeleteReport}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

@@ -2,11 +2,13 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { setStoredLanguage } from "@/lib/clinical";
 
 export interface User {
   id: string;
   name: string;
   email: string;
+  language?: string;
   avatar?: string;
   bio?: string;
 }
@@ -67,6 +69,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = (newToken: string, newUser: User) => {
     localStorage.setItem("token", newToken);
     localStorage.setItem("user", JSON.stringify(newUser));
+    if (newUser.language) {
+      setStoredLanguage(newUser.language, newUser.email);
+    }
     setToken(newToken);
     setUser(newUser);
   };

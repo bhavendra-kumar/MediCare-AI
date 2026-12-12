@@ -3,6 +3,7 @@
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { toast } from "sonner";
 import {
   Bell,
   Bot,
@@ -26,6 +27,7 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -46,7 +48,7 @@ interface NavItem {
 const primaryNavigation: NavItem[] = [
   { name: "Health Overview", href: "/dashboard", icon: LayoutDashboard },
   { name: "Insights", href: "/health-insights", icon: LineChart },
-  { name: "Records", href: "/reports", icon: FileText },
+  { name: "Report Analysis", href: "/reports", icon: FileText },
   { name: "Consultations", href: "/appointments", icon: Calendar },
   { name: "Account", href: "/profile", icon: UserIcon },
 ];
@@ -63,7 +65,7 @@ const routeTitles: { match: string; title: string }[] = [
   { match: "/health-insights", title: "Insights" },
   { match: "/chat", title: "AI Clinical Copilot" },
   { match: "/reports/", title: "Report Details" },
-  { match: "/reports", title: "Records" },
+  { match: "/reports", title: "Report Analysis" },
   { match: "/skin-analysis", title: "Skin Analysis" },
   { match: "/appointments", title: "Consultations" },
   { match: "/notifications", title: "Notifications" },
@@ -85,6 +87,15 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const { user, logout } = useAuth();
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const handleSignOut = () => {
+    setLogoutConfirmOpen(true);
+  };
+  const confirmSignOut = () => {
+    setLogoutConfirmOpen(false);
+    toast.success("Signed out successfully");
+    logout();
+  };
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -183,7 +194,7 @@ export default function DashboardLayout({
         </Link>
         <button
           type="button"
-          onClick={logout}
+          onClick={handleSignOut}
           title="Sign out"
           aria-label="Sign out"
           className="p-1.5 rounded-lg text-[#94A3B8] hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
@@ -428,7 +439,7 @@ export default function DashboardLayout({
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    onClick={logout}
+                    onClick={handleSignOut}
                     className="text-rose-600 focus:text-rose-700 focus:bg-rose-50 dark:text-rose-400 dark:focus:bg-rose-950/30"
                   >
                     <LogOut className="h-4 w-4" />
@@ -552,6 +563,15 @@ export default function DashboardLayout({
             </button>
           </div>
         )}
+        <ConfirmAlertDialog
+          open={logoutConfirmOpen}
+          title="Sign out of MediCare AI?"
+          description="You will need to sign in again to access your medical reports, chat history, and appointments."
+          confirmLabel="Sign Out"
+          variant="destructive"
+          onConfirm={confirmSignOut}
+          onCancel={() => setLogoutConfirmOpen(false)}
+        />
       </div>
     </ProtectedRoute>
   );
