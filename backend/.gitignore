@@ -3,3 +3,4 @@ google-credentials.json
 venv/
 __pycache__/
 uploads/
+private_uploads/

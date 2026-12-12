@@ -1,8 +1,8 @@
 services:
   - type: web
-    name: medicare-ai-backend-staging
+    name: medicare-ai-backend
     runtime: python
-    branch: repair/medicare-ai-audit-and-fixes
+    branch: main
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
@@ -11,9 +11,9 @@ services:
       - key: PORT
         value: "8000"
       - key: ENVIRONMENT
-        value: staging
+        value: production
       - key: MONGO_DB_NAME
-        value: medicare_ai_staging
+        value: medicare_ai
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: GEMINI_FALLBACK_MODELS
@@ -26,13 +26,13 @@ services:
         value: "20"
       - key: MAX_IMAGE_MB
         value: "10"
+      - key: CORS_ORIGINS
+        value: https://medicare-ai-bice.vercel.app
       - key: MONGO_URI
         sync: false
       - key: JWT_SECRET
         sync: false
       - key: GEMINI_API_KEY
-        sync: false
-      - key: CORS_ORIGINS
         sync: false
       - key: RESEND_API_KEY
         sync: false
