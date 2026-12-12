@@ -1,20 +1,50 @@
 from pymongo import MongoClient
+from pymongo.errors import ConfigurationError
 
-from app.config.settings import get_mongo_db_name, get_mongo_uri
+from app.config.settings import get_mongo_db_name, get_mongo_uri, is_production
 from app.utils.logging_config import get_logger
 
 logger = get_logger("database")
 
-_mongo_uri = get_mongo_uri()
-if not _mongo_uri:
-    logger.warning("MONGO_URI is not set; database operations will fail until configured.")
+LOCAL_FALLBACK_MONGO_URI = "mongodb://127.0.0.1:27017"
 
-client = MongoClient(
-    _mongo_uri or "mongodb://localhost:27017",
-    serverSelectionTimeoutMS=10000,
-    connectTimeoutMS=10000,
-    socketTimeoutMS=15000,
-)
+
+def _is_placeholder_uri(uri: str) -> bool:
+    return not uri or "<" in uri or ">" in uri
+
+
+_mongo_uri = get_mongo_uri()
+if _is_placeholder_uri(_mongo_uri):
+    if is_production():
+        logger.error("MONGO_URI is missing or contains unresolved template placeholders in production.")
+    else:
+        logger.warning(
+            "MONGO_URI is missing or uses template placeholders; falling back to %s for development.",
+            LOCAL_FALLBACK_MONGO_URI,
+        )
+        _mongo_uri = LOCAL_FALLBACK_MONGO_URI
+
+try:
+    client = MongoClient(
+        _mongo_uri,
+        serverSelectionTimeoutMS=10000,
+        connectTimeoutMS=10000,
+        socketTimeoutMS=15000,
+    )
+except ConfigurationError as exc:
+    if is_production():
+        raise
+    logger.warning(
+        "MongoDB URI configuration failed (%s); falling back to %s for development.",
+        type(exc).__name__,
+        LOCAL_FALLBACK_MONGO_URI,
+    )
+    client = MongoClient(
+        LOCAL_FALLBACK_MONGO_URI,
+        serverSelectionTimeoutMS=10000,
+        connectTimeoutMS=10000,
+        socketTimeoutMS=15000,
+    )
 
 db = client[get_mongo_db_name()]
 

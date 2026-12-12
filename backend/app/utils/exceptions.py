@@ -38,6 +38,17 @@ class NotFoundError(AppError):
         super().__init__(message, status_code=404, error_code="NOT_FOUND", detail=detail)
 
 
+class ConflictError(AppError):
+    def __init__(
+        self,
+        message: str = "Resource conflict",
+        *,
+        error_code: str = "CONFLICT",
+        detail: Optional[str] = None,
+    ) -> None:
+        super().__init__(message, status_code=409, error_code=error_code, detail=detail)
+
+
 class RateLimitError(AppError):
     def __init__(
         self,

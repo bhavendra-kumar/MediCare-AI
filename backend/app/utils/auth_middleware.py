@@ -32,3 +32,17 @@ def verify_token(authorization: str | None = Header(None)) -> dict:
     if not payload.get("email"):
         raise AuthenticationError("Invalid authentication token payload.")
     return payload
+
+
+def decode_token_optional(token: str | None) -> dict | None:
+    """Decode a Bearer JWT if valid, returning None instead of raising for public endpoints."""
+    if not token:
+        return None
+    try:
+        secret = get_jwt_secret()
+        payload = jwt.decode(token.strip(), secret, algorithms=[ALGORITHM])
+    except (ExpiredSignatureError, JWTError, RuntimeError):
+        return None
+    if payload.get("purpose") == "password_reset" or not payload.get("email"):
+        return None
+    return payload

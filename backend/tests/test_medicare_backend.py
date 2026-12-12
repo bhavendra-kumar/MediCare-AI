@@ -149,6 +149,8 @@ def _make_png_bytes() -> bytes:
 class MediCareBackendTests(unittest.TestCase):
     def setUp(self):
         rate_limiter.reset()
+        with appointment_service.realtime_hub._lock:
+            appointment_service.realtime_hub._holds.clear()
         self.users = FakeCollection()
         self.otps = FakeCollection()
         self.reports = FakeCollection()
@@ -686,6 +688,103 @@ class MediCareBackendTests(unittest.TestCase):
             self.assertTrue(safety_service.detect_emergency("నాకు ఛాతీ నొప్పి ఉంది", "te"))
             em_msg = safety_service.get_doctor_recommendation("emergency", "te")
             self.assertIn("అత్యవసరం", em_msg)
+
+    def test_realtime_appointment_slots_holds_conflict_and_reschedule(self):
+        token_a = self._signup_and_token(email="patienta@example.com")
+        token_b = self._signup_and_token(email="patientb@example.com")
+
+        # Dynamic doctor availability computed without hardcoded static slot
+        docs_res = self.client.get("/appointments/doctors", headers={"Authorization": f"Bearer {token_a}"})
+        self.assertEqual(docs_res.status_code, 200)
+        doc_info = docs_res.json()["data"][0]
+        self.assertIn("next_available_slot", doc_info)
+        self.assertIn("availability_status", doc_info)
+        self.assertIn("server_time", doc_info)
+
+        target_date = "2026-12-25"
+
+        # Hold slot as User A
+        hold_res = self.client.post(
+            "/appointments/hold",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"doctor": "Dr. Sarah Johnson", "date": target_date, "time": "10:00"},
+        )
+        self.assertEqual(hold_res.status_code, 200)
+        self.assertTrue(hold_res.json()["success"])
+
+        # User B sees 10:00 as held (not held_by_me) and cannot hold or book it
+        slots_b = self.client.get(
+            f"/appointments/slots?doctor=Dr.%20Sarah%20Johnson&date={target_date}",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
+        self.assertEqual(slots_b.status_code, 200)
+        slot_10 = next(s for s in slots_b.json()["data"]["slots"] if s["time"] == "10:00")
+        self.assertEqual(slot_10["status"], "held")
+        self.assertFalse(slot_10["held_by_me"])
+
+        conflict_hold_b = self.client.post(
+            "/appointments/hold",
+            headers={"Authorization": f"Bearer {token_b}"},
+            json={"doctor": "Dr. Sarah Johnson", "date": target_date, "time": "10:00 AM"},
+        )
+        self.assertEqual(conflict_hold_b.status_code, 409)
+
+        # User A books the held slot cleanly
+        book_a = self.client.post(
+            "/appointments/book",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"doctor": "Dr. Sarah Johnson", "date": target_date, "time": "10:00"},
+        )
+        self.assertEqual(book_a.status_code, 200)
+        apt_id = book_a.json()["data"]["_id"]
+
+        # Double-booking same slot (even with "10:00 AM" notation) is rejected with 409
+        double_book_b = self.client.post(
+            "/appointments/book",
+            headers={"Authorization": f"Bearer {token_b}"},
+            json={"doctor": "Dr. Sarah Johnson", "date": target_date, "time": "10:00 AM"},
+        )
+        self.assertEqual(double_book_b.status_code, 409)
+
+        # Past time slot is rejected with 400
+        past_book = self.client.post(
+            "/appointments/book",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"doctor": "Dr. Sarah Johnson", "date": "2020-01-01", "time": "10:00"},
+        )
+        self.assertEqual(past_book.status_code, 400)
+
+        # Reschedule to 14:00 frees 10:00 and locks 14:00
+        resched = self.client.patch(
+            f"/appointments/{apt_id}/reschedule",
+            headers={"Authorization": f"Bearer {token_a}"},
+            json={"date": target_date, "time": "14:00"},
+        )
+        self.assertEqual(resched.status_code, 200)
+        self.assertEqual(resched.json()["data"]["time"], "2:00 PM")
+
+        slots_after = self.client.get(
+            f"/appointments/slots?doctor=Dr.%20Sarah%20Johnson&date={target_date}",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
+        slots_map = {s["time"]: s for s in slots_after.json()["data"]["slots"]}
+        self.assertEqual(slots_map["10:00"]["status"], "available")
+        self.assertEqual(slots_map["14:00"]["status"], "booked")
+
+        # Cancel releases 14:00
+        del_res = self.client.delete(
+            f"/appointments/{apt_id}",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        self.assertEqual(del_res.status_code, 200)
+        self.assertTrue(del_res.json()["success"])
+
+        slots_freed = self.client.get(
+            f"/appointments/slots?doctor=Dr.%20Sarah%20Johnson&date={target_date}",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
+        slots_map2 = {s["time"]: s for s in slots_freed.json()["data"]["slots"]}
+        self.assertEqual(slots_map2["14:00"]["status"], "available")
 
 
 if __name__ == "__main__":
