@@ -1,0 +1,71 @@
+{
+  "report_en": {
+    "counts": {
+      "total": 4,
+      "normal": 1,
+      "attention": 2,
+      "review": 1
+    },
+    "markdown": "## Report Overview\n- **Total tests analyzed**: 4\n- **Normal (Green)**: 1\n- **Needs attention (Red)**: 2\n- **Needs review (Yellow)**: 1\n\n## 1. Green — Looking Normal\n- **WBC**: 7.4 x10^3/uL | Reference range: 4.0 - 11.0 x10^3/uL — **NORMAL**\n  What it measures: White blood cells are your body's infection fighters that help protect you from germs.\n  Explanation: Your white blood cell count is 7.4 x10^3/uL, which is safely within the normal range of 4.0 to 11.0 x10^3/uL.\n\n## 2. Red — Needs Attention\n- **Hemoglobin**: 10.8 g/dL | Reference range: 13.5 - 17.5 g/dL — **LOW**\n  What it measures: Hemoglobin is a protein in your red blood cells that carries oxygen from your lungs to the rest of your body.\n  Explanation: Your hemoglobin level is 10.8 g/dL, which is below the reference range of 13.5 to 17.5 g/dL.\n  Why it matters: Low hemoglobin means your body might not be getting as much oxygen as it needs, which can make you feel tired or weak.\n  • Schedule an appointment with your doctor to discuss this result.\n  • Eat a balanced diet rich in iron-containing foods.\n  Follow-up: Consult your doctor during your next routine visit or sooner if you feel unusually tired.\n- **LDL Cholesterol**: 158 mg/dL | Reference range: <100 mg/dL — **HIGH**\n  What it measures: LDL cholesterol is often called \"bad\" cholesterol because high levels can build up in your blood vessels over time.\n  Explanation: Your LDL cholesterol is 158 mg/dL, which is higher than the preferred goal of less than 100 mg/dL.\n  Why it matters: Having high LDL cholesterol over a long period can put extra stress on your heart and blood vessels.\n  • Talk with your healthcare provider about heart-healthy lifestyle changes.\n  • Focus on eating more fiber and healthy fats while reducing processed foods.\n  Follow-up: Discuss this result with your doctor at your next appointment.\n\n## 3. Yellow — Needs Review\n- **Vitamin D**: 21 ng/mL — **NEEDS REVIEW**\n  What it measures: Vitamin D is an essential nutrient that helps your body absorb calcium and keeps your bones strong.\n  Explanation: Your vitamin D level is 21 ng/mL, but the lab report did not include a reference range for comparison.\n  Why review is needed: The laboratory reference range is not shown in the uploaded report.\n  Why it matters: Without a reference range from the specific lab that ran the test, it is hard to know if this value is considered normal.\n  • Ask your doctor or the lab for their specific reference range for vitamin D.\n  Follow-up: Mention this to your doctor during your review.\n\n## 4. Overall Summary\nYour lab report shows that your white blood cell count is normal, but your hemoglobin is low, your LDL cholesterol is high, and your vitamin D range is missing from the report.\n\nMost of the tests look fine, but a couple of results need a closer look with your doctor. Your red blood cells (hemoglobin) are running a bit low, and your \"bad\" cholesterol is higher than the recommended goal. Also, the report didn't give a standard range for your vitamin D.\n\n## 5. Recommendations and Next Steps\n- Schedule a follow-up appointment with your doctor to review these results together.\n- Adopt a heart-healthy diet and discuss iron intake with your physician.\n- Question to ask your doctor: Why might my hemoglobin be low?\n- Question to ask your doctor: What steps can I take to improve my cholesterol levels?\n- Question to ask your doctor: What is the reference range for vitamin D at this laboratory?\n\n## Medical Disclaimer\nReference ranges are not diagnoses. They are general guides used by healthcare providers. Always consult a qualified clinician to interpret your lab results in the context of your overall health history and symptoms."
+  },
+  "report_te": {
+    "counts": {
+      "total": 4,
+      "normal": 1,
+      "attention": 2,
+      "review": 1
+    },
+    "markdown": "## రిపోర్ట్ సారాంశ సంఖ్యలు\n- **మొత్తం పరీక్షలు**: 4\n- **సాధారణం (ఆకుపచ్చ)**: 1\n- **శ్రద్ధ అవసరం (ఎరుపు)**: 2\n- **సమీక్ష అవసరం (పసుపు)**: 1\n\n## 1. ఆకుపచ్చ — సాధారణంగా ఉన్న పరీక్షలు\n- **WBC**: 7.4 x10^3/uL | సాధారణ పరిధి: 4.0 - 11.0 x10^3/uL — **సాధారణం (NORMAL)**\n  ఈ పరీక్ష ఏమి చూస్తుంది: శరీరంలో వ్యాధులతో పోరాడే తెల్ల రక్త కణాల సంఖ్యను ఇది తెస్తుంది.\n  సులభమైన వివరణ: మీ తెల్ల రక్త కణాల సంఖ్య సాధారణ పరిధిలోనే ఉంది.\n\n## 2. ఎరుపు — శ్రద్ధ అవసరమైన పరీక్షలు\n- **Hemoglobin**: 10.8 g/dL | సాధారణ పరిధి: 13.5 - 17.5 g/dL — **తక్కువ (LOW)**\n  ఈ పరీక్ష ఏమి చూస్తుంది: రక్తంలో ఆక్సిజన్‌ను మోసుకెళ్లే హిమోగ్లోబిన్ శాతాన్ని ఇది కొలుస్తుంది.\n  సులభమైన వివరణ: మీ హిమోగ్లోబిన్ విలువ సాధారణ స్థాయి కంటే తక్కువగా ఉంది.\n  ఇది ఎందుకు ముఖ్యం: ఇది అలసట లేదా నీరసానికి దారితీసే అవకాశం ఉంది.\n  • ఆరోగ్యకరమైన ఆహారం తీసుకోవడం గురించి డాక్టర్‌ని సంప్రదించండి.\n  డాక్టర్ సలహా: వీలైనంత త్వరగా మీ వైద్యుడిని కలవండి.\n- **LDL Cholesterol**: 158 mg/dL | సాధారణ పరిధి: <100 mg/dL — **ఎక్కువ (HIGH)**\n  ఈ పరీక్ష ఏమి చూస్తుంది: దీనిని చెడు కొలెస్ట్రాల్ అని పిలుస్తారు, ఇది ధమనులలో కొవ్వు పేరుకుపోవడానికి కారణమవుతుంది.\n  సులభమైన వివరణ: మీ ఎల్‌డిఎల్ కొలెస్ట్రాల్ విలువ సాధారణం కంటే ఎక్కువగా ఉంది.\n  ఇది ఎందుకు ముఖ్యం: ఎక్కువ కొలెస్ట్రాల్ గుండె జబ్బుల ప్రమాదాన్ని పెంచుతుంది.\n  • నూనె పదార్థాలు తగ్గించి, వ్యాయామం చేయడం మంచిది.\n  డాక్టర్ సలహా: తదుపరి తనిఖీ కోసం డాక్టర్‌ని సంప్రదించండి.\n\n## 3. పసుపు — సమీక్ష అవసరమైన పరీక్షలు\n- **Vitamin D**: 21 ng/mL — **సమీక్ష అవసరం**\n  ఈ పరీక్ష ఏమి చూస్తుంది: శరీరంలో విటమిన్ డి శాతాన్ని ఇది సూచిస్తుంది.\n  సులభమైన వివరణ: ఈ పరీక్షకు రిపోర్ట్‌లో సాధారణ పరిధి ఇవ్వలేదు.\n  సమీక్ష ఎందుకు అవసరం: అప్‌లోడ్ చేసిన రిపోర్ట్‌లో సాధారణ పరిధి ఇవ్వబడలేదు.\n  ఇది ఎందుకు ముఖ్యం: పరిధి లేకపోవడం వల్ల దీనిని కచ్చితంగా అంచనా వేయలేము.\n  • ఈ ఫలితం గురించి మీ డాక్టర్‌ని అడగండి.\n  డాక్టర్ సలహా: డాక్టర్ సలహా తీసుకోవడం మంచిది.\n\n## 4. మొత్తం సారాంశం\nమీ ల్యాబ్ నివేదికలో హిమోగ్లోబిన్ మరియు ఎల్‌డిఎల్ కొలెస్ట్రాల్ విలువలు సాధారణ పరిధిలో లేవు. వైటమిన్ డి రిపోర్ట్‌లో సాధారణ పరిధి ఇవ్వలేదు.\n\nమీ నివేదికలోని కొన్ని పరీక్షలు సాధారణ స్థాయి కంటే ఎక్కువగా లేదా తక్కువగా ఉన్నాయి. దీని గురించి మీ డాక్టర్‌తో మాట్లాడటం మంచిది.\n\n## 5. సూచనలు మరియు తదుపరి చర్యలు\n- మీ వైద్యుడిని సంప్రదించి ఈ నివేదికను చూపించండి.\n- డాక్టర్‌ను అడగవలసిన ప్రశ్న: నా హిమోగ్లోబిన్ పెంచుకోవడానికి నేను ఎలాంటి ఆహారం తీసుకోవాలి?\n- డాక్టర్‌ను అడగవలసిన ప్రశ్న: నా కొలెస్ట్రాల్ స్థాయిలను తగ్గಿಸಲು నేను ఏమి చేయాలి?\n\n## వైద్య గమనిక\nఈ సమాచారం కేవలం అవగాహన కొరకు మాత్రమే. ఇది వైద్య నిర్ధారణ కాదు. దయచేసి సరైన సలహా కోసం మీ వైద్యుడిని సంప్రదించండి."
+  },
+  "chat_en_cholesterol": "Hello! Cholesterol is a soft, fat-like substance found naturally in your blood. Your body needs some cholesterol to work normally, but having too much of it can cause health issues over time.\n\nLooking at your lab report from December 2026, your **LDL Cholesterol** is **158 mg/dL**. This is marked as high, since the ideal level is generally below 100 mg/dL. \n\nLDL is often called the \"bad\" cholesterol. When you have too much of it, it can slowly build up inside your blood vessels. This can make it harder for blood to flow smoothly to your heart and other parts of your body. \n\nHave you had a chance to talk with your doctor about this cholesterol result yet?\n\nNote: This information is for general understanding only and is not a medical diagnosis. Please consult a doctor for personal medical advice.",
+  "chat_en_report": "Hemoglobin is a special protein inside your red blood cells. Its main job is to carry oxygen from your lungs to the rest of your body. \n\nLooking at your report from December 2026, your **Hemoglobin** is **10.8 g/dL**. This is flagged as low because the usual reference range is between 13.5 and 17.5 g/dL. \n\nWhen your hemoglobin is on the lower side, it means your blood has a harder time carrying enough oxygen. This can sometimes make your body feel worn out. \n\nHave you been feeling unusually tired, weak, or dizzy lately?\n\nNote: This information is for general understanding only and is not a medical diagnosis. Please consult a doctor for personal medical advice.",
+  "chat_te": "నమస్తే! మీ రిపోర్ట్‌లోని 10.8 g/dL హిమోగ్లోబిన్ (Hemoglobin) విలువ గురించి మనం ఇప్పుడే కొద్దిగా చెప్పుకున్నాం కదా. \n\nసులభంగా చెప్పాలంటే, ఈ స్థాయి సాధారణం (13.5 - 17.5 g/dL) కంటే తక్కువగా ఉండటాన్ని వైద్యపరంగా **రక్తహీనత (Anemia)** అని పిలుస్తారు. దీనివల్ల మీ శరీరానికి సరిపడా ఆక్సిజన్ అందక పోవడం వల్ల త్వరగా అలసిపోయినట్లు అనిపించవచ్చు. \n\nఈ రిపోర్ట్ గురించి మీ డాక్టర్ గారితో మాట్లాడే అవకాశం కుదిరిందా? లేదా దీనికి సంబంధించి ఏమైనా సలహాలు తీసుకున్నారా?\n\nగమనిక: ఈ సమాచారం సాధారణ అవగాహన కోసం మాత్రమే, ఇది వైద్య నిర్ధారణ కాదు. వ్యక్తిగత వైద్య సలహా కోసం దయచేసి డాక్టర్‌ను సంప్రదించండి.",
+  "other_languages": {
+    "hi": "नमस्ते! हल्का बुख़ार (mild fever) तब होता है जब आपके शरीर का तापमान सामान्य (आमतौर पर लगभग 98.6°F या 37°C) से थोड़ा ज़्यादा हो जाता है, लेकिन यह बहुत ज़्यादा नहीं होता। \n\nयह इस बात",
+    "ta": "வணக்கம்! லேசான காய்ச்சல் (Mild fever) என்பது நமது உடலின் வெப்பநிலை சாதாரண அளவை விடச் சற்று அதிகமாக இருப்பது. இது மிகவும் அதிகமான வெப்பநிலையாக இருக்காது.\n\nநம் உடலில் ஏதேனும் தொற்று ",
+    "ml": "നമസ്‌കാരം! \n\nശരീരത്തിന്റെ താപനില സാധാരണ അളവിലും (ഏകദേശം 98.6°F) ಸ್ವಲ್ಪ കൂടുമ്പോൾ അതിനെയാണ് ലேசான പനി (mild fever) എന്ന് വിളിക്കുന്നത്. ഇത് വളരെ കൂടിയ പനിയല്ല.\n\nനമ്മുടെ ശരീരത്തിൽ ഏത",
+    "kn": "ನಮಸ್ತೆ! \n\nಸ್ವಲ್ಪ ಮಟ್ಟಿಗೆ ಮೈಯ ಬಿಸಿ ಹೆಚ್ಚಾಗುವುದನ್ನು ನಾವು ಲேசಾದ ಜ್ವರ (Mild fever) ಎಂದು ಕರೆಯುತ್ತೇವೆ. ನಮ್ಮ ದೇಹದ ಸಾಮಾನ್ಯ ಉಷ್ಣತೆಯು (ಸಾಮಾನ್ಯವಾಗಿ 98.6°F) ಸ್ವಲ್ಪ ಹೆಚ್ಚಾದಾಗ ಇದು ಉಂಟಾಗುತ್ತದೆ. ಇ",
+    "bn": "নমস্কার! \n\nহালকা জ্বর বলতে শরীরের তাপমাত্রা স্বাভাবিকের চেয়ে (সাধারণত ৯৮.৬ ডিগ্রি ফারেনহাইট বা ৩৭ ডিগ্রি সেলসিয়াসের কাছাকাছি) একটু বেশি থাকাকে বোঝায়, যা খুব বেশি তীব্র নয়। \n\nশরীরে",
+    "mr": "नमस्कार! \n\nसौम्य ताप (mild fever) म्हणजे जेव्हा आपल्या शरीराचे तापमान नेहमीच्या प्रमाणापेक्षा (सामान्यपणे ९८.६ अंश फॅरेनहाइटच्या आसपास) थोडे जास्त असते, पण तो खूप जास्त नसलेला ताप "
+  },
+  "skin_en": {
+    "condition": "Unclear Image",
+    "confidence": 0.0,
+    "severity": "Low",
+    "image_quality_ok": false,
+    "observed_features": "The uploaded image appears to be a digital graphic rather than a real photograph of human skin.",
+    "possible_indication": "Unable to determine due to image type.",
+    "simple_explanation": "An image alone cannot confirm any skin condition, and this picture does not show real skin. Please upload a clear, well-lit photo of actual skin.",
+    "care_steps": [
+      "Keep the area clean and dry.",
+      "Use gentle, fragrance-free products if needed."
+    ],
+    "precautions": [
+      "Avoid scratching or picking at the skin.",
+      "Do not use harsh chemicals or scrubs."
+    ],
+    "when_to_see_doctor": "See a doctor or dermatologist if you notice persistent rashes, pain, or unusual changes in your skin.",
+    "recommendation": "Image quality note: The photo appears unclear or poorly lit. Please upload a clearer, well-lit close-up photo so we can give better guidance.\n\nWhat we see: The uploaded image appears to be a digital graphic rather than a real photograph of human skin.\n\nWhat it might mean: Unable to determine due to image type.\n\nAn image alone cannot confirm any skin condition, and this picture does not show real skin. Please upload a clear, well-lit photo of actual skin.\n\nWhat you can do:\n- Keep the area clean and dry.\n- Use gentle, fragrance-free products if needed.\n\nPrecautions:\n- Avoid scratching or picking at the skin.\n- Do not use harsh chemicals or scrubs.\n\nWhen to see a dermatologist: See a doctor or dermatologist if you notice persistent rashes, pain, or unusual changes in your skin.\n\nNote: This information is for general understanding only and is not a medical diagnosis. Please consult a doctor for personal medical advice.",
+    "language": "en"
+  },
+  "skin_te": {
+    "condition": "చర్మంపై ఎర్రటి మచ్చలు లేదా పుట్టుమచ్చలు",
+    "confidence": 85.0,
+    "severity": "Low",
+    "image_quality_ok": true,
+    "observed_features": "చర్మంపై కొన్ని చిన్న ఎర్రటి లేదా గోధుమ రంగు గుర్తులు స్పష్టంగా కనిపిస్తున్నాయి.",
+    "possible_indication": "ఇవి సాధారణ పుట్టుమచ్చలు లేదా చిన్న చర్మ మచ్చలు అయి ఉండవచ్చు.",
+    "simple_explanation": "ఇవి సాధారణ చర్మ సంబంధిత గుర్తులు కావచ్చు. కేవలం ఫోటోను బట్టి దీని అసలు కారణాన్ని నిర్ధారించడం సాధ్యం కాదు.",
+    "care_steps": [
+      "చమార్న్ని శుభ్రంగా మరియు తేమగా ఉంచుకోండి.",
+      "మృదువైన సబ్బును మాత్రమే ఉపయోగించండి."
+    ],
+    "precautions": [
+      "ఈ మచ్చలను గీరడం లేదా నొక్కడం చేయవద్దు.",
+      "కఠినమైన రసాయన ఉత్పత్తులను చర్మానికి పూయవద్దు."
+    ],
+    "when_to_see_doctor": "ఈ మచ్చల పరిమాణం లేదా రంగు మారుతున్నట్లయితే, లేదా నొప్పిగా అనిపిస్తే వెంటనే చర్మ వైద్యుడిని సంప్రదించండి.",
+    "recommendation": "ఫోటోలో కనిపిస్తున్నది: చర్మంపై కొన్ని చిన్న ఎర్రటి లేదా గోధుమ రంగు గుర్తులు స్పష్టంగా కనిపిస్తున్నాయి.\n\nఇది దేనిని సూచించవచ్చు: ఇవి సాధారణ పుట్టుమచ్చలు లేదా చిన్న చర్మ మచ్చలు అయి ఉండవచ్చు.\n\nఇవి సాధారణ చర్మ సంబంధిత గుర్తులు కావచ్చు. కేవలం ఫోటోను బట్టి దీని అసలు కారణాన్ని నిర్ధారించడం సాధ్యం కాదు.\n\nమీరు తీసుకోగల జాగ్రత్తలు:\n- చమార్న్ని శుభ్రంగా మరియు తేమగా ఉంచుకోండి.\n- మృదువైన సబ్బును మాత్రమే ఉపయోగించండి.\n\nపాటించాల్సిన జాగ్రత్తలు:\n- ఈ మచ్చలను గీరడం లేదా నొక్కడం చేయవద్దు.\n- కఠినమైన రసాయన ఉత్పత్తులను చర్మానికి పూయవద్దు.\n\nచర్మ వైద్యుడిని ఎప్పుడు కలవాలి: ఈ మచ్చల పరిమాణం లేదా రంగు మారుతున్నట్లయితే, లేదా నొప్పిగా అనిపిస్తే వెంటనే చర్మ వైద్యుడిని సంప్రదించండి.\n\nగమనిక: ఈ సమాచారం సాధారణ అవగాహన కోసం మాత్రమే, ఇది వైద్య నిర్ధారణ కాదు. వ్యక్తిగత వైద్య సలహా కోసం దయచేసి డాక్టర్‌ను సంప్రదించండి.",
+    "language": "te"
+  }
+}

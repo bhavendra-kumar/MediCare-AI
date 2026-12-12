@@ -1,51 +1,48 @@
-from fastapi import (
-    Header,
-    HTTPException
-)
+from fastapi import Header
+from jose import ExpiredSignatureError, JWTError, jwt
 
-from jose import jwt
-
-import os
-
-from dotenv import load_dotenv
-from app.config.settings import load_backend_env
-
-load_dotenv()
-load_backend_env()
-
-SECRET_KEY = os.getenv("JWT_SECRET")
+from app.config.settings import get_jwt_secret
+from app.utils.exceptions import AuthenticationError
 
 ALGORITHM = "HS256"
 
-def verify_token(
-    authorization: str = Header(None)
-):
 
+def _extract_bearer_token(authorization: str | None) -> str:
     if not authorization:
+        raise AuthenticationError("Authentication required")
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise AuthenticationError("Invalid authorization header format")
+    return parts[1].strip()
 
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
 
+def verify_token(authorization: str | None = Header(None)) -> dict:
+    """FastAPI dependency that validates the Bearer JWT and returns its claims."""
+    token = _extract_bearer_token(authorization)
     try:
+        secret = get_jwt_secret()
+        payload = jwt.decode(token, secret, algorithms=[ALGORITHM])
+    except ExpiredSignatureError as exc:
+        raise AuthenticationError("Session expired. Please log in again.") from exc
+    except (JWTError, RuntimeError) as exc:
+        raise AuthenticationError("Invalid or expired authentication token.") from exc
 
-        token = authorization.replace(
-            "Bearer ",
-            ""
-        )
+    if payload.get("purpose") == "password_reset":
+        raise AuthenticationError("Invalid token type for API access.")
+    if not payload.get("email"):
+        raise AuthenticationError("Invalid authentication token payload.")
+    return payload
 
-        payload = jwt.decode(
-            token,
-            SECRET_KEY,
-            algorithms=[ALGORITHM]
-        )
 
-        return payload
-
-    except:
-
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid token"
-        )
+def decode_token_optional(token: str | None) -> dict | None:
+    """Decode a Bearer JWT if valid, returning None instead of raising for public endpoints."""
+    if not token:
+        return None
+    try:
+        secret = get_jwt_secret()
+        payload = jwt.decode(token.strip(), secret, algorithms=[ALGORITHM])
+    except (ExpiredSignatureError, JWTError, RuntimeError):
+        return None
+    if payload.get("purpose") == "password_reset" or not payload.get("email"):
+        return None
+    return payload

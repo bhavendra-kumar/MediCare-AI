@@ -23,6 +23,7 @@ import api from "@/services/api";
 import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import {
   extractIndicatorsFromAnalysis,
   formatClinicalDate,
@@ -209,14 +210,21 @@ export function Dashboard() {
     };
   }, []);
 
-  const handleDeleteAppointment = async (appointmentId: string) => {
-    setDeletingAptId(appointmentId);
+  const [cancelAptId, setCancelAptId] = useState<string | null>(null);
+
+  const handleDeleteAppointment = (appointmentId: string) => {
+    setCancelAptId(appointmentId);
+  };
+
+  const confirmDeleteAppointment = async () => {
+    if (!cancelAptId) return;
+    setDeletingAptId(cancelAptId);
     try {
-      const res = await api.delete(`/appointments/${appointmentId}`);
+      const res = await api.delete(`/appointments/${cancelAptId}`);
       if (res.data?.success) {
         toast.success("Appointment cancelled");
         setAppointments((prev) =>
-          prev.filter((a) => a._id !== appointmentId)
+          prev.filter((a) => a._id !== cancelAptId)
         );
         setSummary((prev) =>
           prev
@@ -233,6 +241,7 @@ export function Dashboard() {
       toast.error("Failed to cancel appointment");
     } finally {
       setDeletingAptId(null);
+      setCancelAptId(null);
     }
   };
 
@@ -731,6 +740,17 @@ export function Dashboard() {
           </div>
         </div>
       </div>
+
+      <ConfirmAlertDialog
+        open={cancelAptId !== null}
+        title="Cancel appointment?"
+        description="Are you sure you want to cancel and remove this upcoming visit?"
+        confirmLabel="Cancel Appointment"
+        variant="destructive"
+        isLoading={deletingAptId !== null}
+        onConfirm={confirmDeleteAppointment}
+        onCancel={() => setCancelAptId(null)}
+      />
     </div>
   );
 }

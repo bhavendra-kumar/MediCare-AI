@@ -27,25 +27,90 @@ export interface ExtractedIndicator {
 
 export function classifySectionHeading(heading: string): ClinicalCategory {
   const h = heading.toLowerCase();
-  if (h.includes("summary") || h.includes("overview") || h.includes("impression")) {
+  if (
+    h.includes("summary") ||
+    h.includes("overview") ||
+    h.includes("impression") ||
+    h.includes("సారాంశం") ||
+    h.includes("सारांश") ||
+    h.includes("சுருக்கம்") ||
+    h.includes("സംഗ്രഹം") ||
+    h.includes("ಸಾರಾಂಶ") ||
+    h.includes("সারসংক্ষেপ") ||
+    h.includes("गोषवारा")
+  ) {
     return "summary";
   }
   if (
     h.includes("abnormal") ||
+    h.includes("attention") ||
     h.includes("concern") ||
     h.includes("anomal") ||
     h.includes("elevated") ||
-    h.includes("finding")
+    h.includes("finding") ||
+    h.includes("red") ||
+    h.includes("yellow") ||
+    h.includes("review") ||
+    h.includes("శ్రద్ధ") ||
+    h.includes("ఎరుపు") ||
+    h.includes("సమీక్ష") ||
+    h.includes("పసుపు") ||
+    h.includes("ध्यान") ||
+    h.includes("लाल") ||
+    h.includes("समीक्षा") ||
+    h.includes("पीला") ||
+    h.includes("கவனம்") ||
+    h.includes("மறுஆய்வு") ||
+    h.includes("ശ്രദ്ധ") ||
+    h.includes("അവലോകനം") ||
+    h.includes("ಗಮನ") ||
+    h.includes("ಪರಿಶೀಲನೆ") ||
+    h.includes("মনোযোগ") ||
+    h.includes("পর্যালোচনা") ||
+    h.includes("लक्ष") ||
+    h.includes("पुनरावलोकन")
   ) {
     return "abnormal";
   }
-  if (h.includes("normal") || h.includes("healthy") || h.includes("within range")) {
+  if (
+    h.includes("normal") ||
+    h.includes("healthy") ||
+    h.includes("within range") ||
+    h.includes("green") ||
+    h.includes("looking normal") ||
+    h.includes("సాధారణ") ||
+    h.includes("ఆకుపచ్చ") ||
+    h.includes("सामान्य") ||
+    h.includes("हरा") ||
+    h.includes("சாதாரண") ||
+    h.includes("பச்சை") ||
+    h.includes("സാധാരണ") ||
+    h.includes("പച്ച") ||
+    h.includes("ಸಾಮಾನ್ಯ") ||
+    h.includes("ಹಸಿರು") ||
+    h.includes("স্বাভাবিক") ||
+    h.includes("সবুজ") ||
+    h.includes("सामान्य") ||
+    h.includes("हिरवा")
+  ) {
     return "normal";
   }
-  if (h.includes("risk") || h.includes("diagnos") || h.includes("warning")) {
+  if (h.includes("risk") || h.includes("diagnos") || h.includes("warning") || h.includes("disclaimer") || h.includes("వైద్య గమనిక") || h.includes("अस्वीकरण")) {
     return "risks";
   }
-  if (h.includes("recommend") || h.includes("action") || h.includes("next") || h.includes("advice")) {
+  if (
+    h.includes("recommend") ||
+    h.includes("action") ||
+    h.includes("next") ||
+    h.includes("advice") ||
+    h.includes("సూచనలు") ||
+    h.includes("सुझाव") ||
+    h.includes("பரிந்துரைகள்") ||
+    h.includes("നിർദ്ദേശങ്ങൾ") ||
+    h.includes("ಸಲಹೆಗಳು") ||
+    h.includes("পরামর্শ") ||
+    h.includes("सूचना")
+  ) {
     return "recommendations";
   }
   if (h.includes("metric") || h.includes("vital") || h.includes("value") || h.includes("reading")) {
@@ -317,7 +382,19 @@ export const SUPPORTED_LANGUAGES = [
   { code: "hi", label: "Hindi (हिन्दी)" },
   { code: "te", label: "Telugu (తెలుగు)" },
   { code: "ta", label: "Tamil (தமிழ்)" },
+  { code: "ml", label: "Malayalam (മലയാളം)" },
+  { code: "kn", label: "Kannada (ಕನ್ನಡ)" },
+  { code: "bn", label: "Bengali (বাংলা)" },
+  { code: "mr", label: "Marathi (मराठी)" },
 ] as const;
+
+export function hasExplicitLanguagePreference(email?: string): boolean {
+  if (typeof window === "undefined") return false;
+  return Boolean(
+    (email && localStorage.getItem(`medicare_lang_${email}`)) ||
+      localStorage.getItem("medicare_lang")
+  );
+}
 
 export function getStoredLanguage(email?: string): string {
   if (typeof window === "undefined") return "en";

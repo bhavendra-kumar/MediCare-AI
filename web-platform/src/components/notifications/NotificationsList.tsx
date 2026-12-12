@@ -9,6 +9,7 @@ import {
   FileText,
   ScanLine,
 } from "lucide-react";
+import { toast } from "sonner";
 import api from "@/services/api";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -154,6 +155,7 @@ export function NotificationsList() {
     const allIds = items.map((i) => i.id);
     setReadIds(allIds);
     saveReadNotificationIds(allIds, user?.email);
+    toast.success("All notifications marked as read");
   };
 
   const visibleItems =

@@ -25,9 +25,11 @@ import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import {
   SUPPORTED_LANGUAGES,
   getStoredLanguage,
+  hasExplicitLanguagePreference,
   setStoredLanguage,
 } from "@/lib/clinical";
 import { cn } from "@/lib/utils";
@@ -286,9 +288,35 @@ export function ChatInterface() {
     scrollToBottom();
   }, [messages, isLoading]);
 
+  const [pendingLanguage, setPendingLanguage] = useState<{
+    code: string;
+    label: string;
+  } | null>(null);
+  const [deleteThreadId, setDeleteThreadId] = useState<string | null>(null);
+
   const handleLanguageChange = (nextLang: string) => {
-    setLanguage(nextLang);
-    setStoredLanguage(nextLang, user?.email);
+    if (nextLang === language) return;
+    const label =
+      SUPPORTED_LANGUAGES.find((l) => l.code === nextLang)?.label || nextLang;
+    setPendingLanguage({ code: nextLang, label });
+  };
+
+  const confirmLanguageChange = () => {
+    if (!pendingLanguage) return;
+    const { code, label } = pendingLanguage;
+    setLanguage(code);
+    setStoredLanguage(code, user?.email);
+    setPendingLanguage(null);
+    api.post("/auth/update-language", {
+      language: code,
+      email: user?.email || undefined,
+    })
+      .then(() => {
+        toast.success(`Assistant language saved (${label})`);
+      })
+      .catch(() => {
+        toast.success(`Assistant language set to ${label} locally`);
+      });
   };
 
   const handleNewChat = () => {
@@ -306,12 +334,19 @@ export function ChatInterface() {
 
   const handleDeleteThread = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const updated = threads.filter((t) => t.id !== id);
+    setDeleteThreadId(id);
+  };
+
+  const confirmDeleteThread = () => {
+    if (!deleteThreadId) return;
+    const updated = threads.filter((t) => t.id !== deleteThreadId);
     persistThreads(updated);
-    if (activeThreadId === id) {
+    if (activeThreadId === deleteThreadId) {
       setActiveThreadId(null);
       setMessages([]);
     }
+    setDeleteThreadId(null);
+    toast.success("Conversation deleted");
   };
 
   const toggleRecording = () => {
@@ -349,6 +384,10 @@ export function ChatInterface() {
       hi: "hi-IN",
       te: "te-IN",
       ta: "ta-IN",
+      ml: "ml-IN",
+      kn: "kn-IN",
+      bn: "bn-IN",
+      mr: "mr-IN",
     };
     recognition.lang = voiceLangMap[language] || "en-US";
     recognition.onstart = () => setIsRecording(true);
@@ -483,7 +522,7 @@ export function ChatInterface() {
       const response = await api.post("/ai/chat", {
         user_id: user?.email || user?.id || "demo-user",
         message: payloadMessage,
-        language,
+        ...(hasExplicitLanguagePreference(user?.email) ? { language } : {}),
       });
 
       if (response.data && response.data.success) {
@@ -1035,6 +1074,29 @@ export function ChatInterface() {
           </div>
         </div>
       </div>
+
+      <ConfirmAlertDialog
+        open={deleteThreadId !== null}
+        title="Delete conversation?"
+        description="Are you sure you want to delete this conversation thread from your chat history?"
+        confirmLabel="Delete Conversation"
+        variant="destructive"
+        onConfirm={confirmDeleteThread}
+        onCancel={() => setDeleteThreadId(null)}
+      />
+
+      <ConfirmAlertDialog
+        open={pendingLanguage !== null}
+        title="Save assistant language?"
+        description={
+          pendingLanguage
+            ? `Switch AI assistant language to ${pendingLanguage.label}?`
+            : ""
+        }
+        confirmLabel="Save Language"
+        onConfirm={confirmLanguageChange}
+        onCancel={() => setPendingLanguage(null)}
+      />
     </div>
   );
 }

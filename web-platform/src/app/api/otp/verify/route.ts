@@ -1,36 +1,44 @@
 import { NextResponse } from "next/server";
-import { otpStore } from "@/lib/otpStore";
+
+const BACKEND_URL =
+  process.env.BACKEND_INTERNAL_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  "http://localhost:8000";
 
 export async function POST(request: Request) {
   try {
-    const { email, otp } = await request.json();
+    const body = await request.json();
+    const { email, otp, purpose } = body;
 
     if (!email || !otp) {
-      return NextResponse.json({ error: "Email and OTP are required" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Email and OTP are required" },
+        { status: 400 }
+      );
     }
 
-    const storedData = otpStore.get(email);
+    const response = await fetch(`${BACKEND_URL}/auth/otp/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        otp,
+        purpose: purpose || "reset_password",
+      }),
+    });
 
-    if (!storedData) {
-      return NextResponse.json({ error: "No OTP request found for this email" }, { status: 400 });
+    const data = await response.json();
+    if (!response.ok || data.success === false) {
+      return NextResponse.json(
+        { error: data.detail || data.message || "Invalid verification code" },
+        { status: response.ok ? 400 : response.status }
+      );
     }
 
-    if (Date.now() > storedData.expiresAt) {
-      otpStore.delete(email);
-      return NextResponse.json({ error: "OTP has expired" }, { status: 400 });
-    }
-
-    if (storedData.otp !== otp) {
-      return NextResponse.json({ error: "Invalid verification code" }, { status: 400 });
-    }
-
-    // OTP is valid, clear it
-    otpStore.delete(email);
-
-    return NextResponse.json({ success: true, message: "OTP verified successfully" });
+    return NextResponse.json(data);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : "Internal server error";
-    console.error("Verify OTP error:", error);
+    console.error("Verify OTP proxy error:", error);
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

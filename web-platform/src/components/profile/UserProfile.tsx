@@ -5,9 +5,12 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import {
+  AlertTriangle,
+  ArrowLeft,
   Calendar,
   Camera,
   CheckCircle2,
+  Droplets,
   FileText,
   HeartPulse,
   KeyRound,
@@ -39,6 +42,7 @@ import {
 } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmAlertDialog } from "@/components/ui/alert-dialog";
 import {
   formatClinicalDate,
   getUserProfileExtras,
@@ -60,7 +64,20 @@ type ProfileFormValues = z.infer<typeof profileSchema>;
 
 export function UserProfile() {
   const { user, updateUser } = useAuth();
-  const [isEditingDetails, setIsEditingDetails] = useState(false);
+  const [detailsMode, setDetailsMode] = useState<"view" | "edit" | "save">("view");
+  const [pendingValues, setPendingValues] = useState<ProfileFormValues | null>(null);
+  const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
+  const [pendingAvatar, setPendingAvatar] = useState<string | null>(null);
+  const [savedDetails, setSavedDetails] = useState<ProfileFormValues>({
+    fullName: user?.name || "",
+    email: user?.email || "",
+    phone: "",
+    dateOfBirth: "",
+    bloodGroup: "",
+    allergies: "",
+    emergencyContact: "",
+    address: "",
+  });
   const [isSaving, setIsSaving] = useState(false);
   const [stats, setStats] = useState({
     reports: 0,
@@ -83,7 +100,7 @@ export function UserProfile() {
     register,
     handleSubmit,
     reset,
-    formState: { errors },
+    formState: { errors, dirtyFields },
   } = useForm<ProfileFormValues>({
     resolver: zodResolver(profileSchema),
     defaultValues: {
@@ -141,7 +158,7 @@ export function UserProfile() {
       setIsEmailVerified(Boolean(extras.emailVerified));
       setVerifiedAt(extras.verifiedAt || "");
 
-      reset({
+      const hydratedValues: ProfileFormValues = {
         fullName: profileName,
         email: profileEmail,
         phone: extras.phone,
@@ -150,7 +167,9 @@ export function UserProfile() {
         allergies: extras.allergies,
         emergencyContact: extras.emergencyContact,
         address: extras.address,
-      });
+      };
+      setSavedDetails(hydratedValues);
+      reset(hydratedValues);
     };
 
     hydrate();
@@ -168,10 +187,23 @@ export function UserProfile() {
     }
     const reader = new FileReader();
     reader.onloadend = () => {
-      updateUser({ avatar: reader.result as string });
-      toast.success("Profile photo updated");
+      setPendingAvatar(reader.result as string);
     };
     reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleConfirmAvatarSave = async () => {
+    if (!pendingAvatar) return;
+    const nextAvatar = pendingAvatar;
+    updateUser({ avatar: nextAvatar });
+    try {
+      await api.put("/auth/profile", { avatar: nextAvatar });
+    } catch {
+      // Local state already updated
+    }
+    setPendingAvatar(null);
+    toast.success("Profile photo saved");
   };
 
   const handleSendVerificationOtp = async () => {
@@ -224,7 +256,7 @@ export function UserProfile() {
       const res = await fetch("/api/otp/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: targetEmail, otp: cleanedOtp }),
+        body: JSON.stringify({ email: targetEmail, otp: cleanedOtp, purpose: "verify_email" }),
       });
       const data = await res.json();
 
@@ -250,7 +282,14 @@ export function UserProfile() {
     }
   };
 
-  const onSubmit = async (data: ProfileFormValues) => {
+  const handleReviewBeforeSave = (data: ProfileFormValues) => {
+    setPendingValues(data);
+    setDetailsMode("save");
+  };
+
+  const handleConfirmSave = async () => {
+    const data = pendingValues;
+    if (!data) return;
     setIsSaving(true);
     try {
       const normalizedEmail = data.email.trim();
@@ -262,6 +301,11 @@ export function UserProfile() {
         name: data.fullName,
         email: normalizedEmail,
       });
+      try {
+        await api.put("/auth/profile", { name: data.fullName.trim() });
+      } catch {
+        // Local storage backup still succeeds
+      }
 
       const existingExtras = getUserProfileExtras(normalizedEmail);
       const nextVerified = emailChanged
@@ -290,7 +334,11 @@ export function UserProfile() {
         setOtpCode("");
       }
 
-      setIsEditingDetails(false);
+      setSavedDetails(data);
+      reset(data);
+      setPendingValues(null);
+      setSaveConfirmOpen(false);
+      setDetailsMode("view");
       toast.success("Patient profile saved");
     } catch {
       toast.error("Failed to update profile");
@@ -312,7 +360,9 @@ export function UserProfile() {
       emergencyContact: extras.emergencyContact,
       address: extras.address,
     });
-    setIsEditingDetails(false);
+    setPendingValues(null);
+    setDetailsMode("view");
+    toast.info("Profile changes discarded");
   };
 
   const initials = (user?.name || "U")
@@ -616,208 +666,495 @@ export function UserProfile() {
             <CardHeader className="border-b border-slate-200/80 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300">
-                    <HeartPulse className="h-4.5 w-4.5" />
+                  <div
+                    className={
+                      detailsMode === "save"
+                        ? "flex h-9 w-9 items-center justify-center rounded-full bg-emerald-50 text-[#10B981] dark:bg-emerald-950/60 dark:text-emerald-400"
+                        : "flex h-9 w-9 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300"
+                    }
+                  >
+                    {detailsMode === "save" ? (
+                      <CheckCircle2 className="h-4.5 w-4.5" />
+                    ) : (
+                      <HeartPulse className="h-4.5 w-4.5" />
+                    )}
                   </div>
                   <div>
                     <CardTitle className="font-display text-base text-[#111827] dark:text-slate-100">
-                      Personal &amp; Medical Details
+                      {detailsMode === "view"
+                        ? "Personal & Medical Details"
+                        : detailsMode === "edit"
+                        ? "Edit Personal & Medical Details"
+                        : "Review & Save Profile Changes"}
                     </CardTitle>
                     <CardDescription>
-                      Keep your contact information and baseline clinical notes
-                      current.
+                      {detailsMode === "view"
+                        ? "Your saved contact information and baseline clinical notes."
+                        : detailsMode === "edit"
+                        ? "Update your details below, then review before saving."
+                        : "Confirm your updated information below to save your profile."}
                     </CardDescription>
                   </div>
                 </div>
 
-                {!isEditingDetails ? (
+                {detailsMode === "view" ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setIsEditingDetails(true)}
+                    onClick={() => {
+                      setDetailsMode("edit");
+                      toast.info("Editing mode enabled. Update your details below.");
+                    }}
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    Edit
+                    Edit Details
                   </Button>
+                ) : detailsMode === "edit" ? (
+                  <Badge variant="teal">Edit Mode</Badge>
                 ) : (
-                  <Badge variant="teal">Editing</Badge>
+                  <Badge variant="success">Ready to Save</Badge>
                 )}
               </div>
             </CardHeader>
+
             <CardContent className="pt-6">
-              <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between min-h-5">
-                      <Label htmlFor="fullName">Full Name</Label>
+              {/* INTERFACE 1: Clean Read-Only Summary View */}
+              {detailsMode === "view" && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="dashboard-inner-box p-3.5 flex items-start gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                        <UserIcon className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          Full Name
+                        </p>
+                        <p className="mt-0.5 text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+                          {savedDetails.fullName || "Not set"}
+                        </p>
+                      </div>
                     </div>
-                    <div className="relative">
-                      <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
-                      <Input
-                        id="fullName"
-                        className="pl-10"
-                        disabled={!isEditingDetails}
-                        {...register("fullName")}
-                      />
+
+                    <div className="dashboard-inner-box p-3.5 flex items-start gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                        <Mail className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            Email Address
+                          </p>
+                          {isEmailVerified && (
+                            <span className="text-[11px] font-semibold text-[#10B981]">
+                              Verified
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-sm font-semibold text-[#111827] dark:text-slate-100 truncate">
+                          {savedDetails.email || "Not set"}
+                        </p>
+                      </div>
                     </div>
-                    {errors.fullName && (
-                      <p className="text-xs text-rose-600">
-                        {errors.fullName.message}
-                      </p>
-                    )}
+
+                    <div className="dashboard-inner-box p-3.5 flex items-start gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                        <Phone className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          Phone Number
+                        </p>
+                        <p className="mt-0.5 text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                          {savedDetails.phone || (
+                            <span className="text-[#94A3B8] font-normal">
+                              Not added yet
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="dashboard-inner-box p-3.5 flex items-start gap-3">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EEF2FF] text-[#4F46E5] dark:bg-indigo-950/60 dark:text-indigo-300 shrink-0">
+                        <Calendar className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          Date of Birth
+                        </p>
+                        <p className="mt-0.5 text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                          {savedDetails.dateOfBirth ? (
+                            formatClinicalDate(savedDetails.dateOfBirth)
+                          ) : (
+                            <span className="text-[#94A3B8] font-normal">
+                              Not added yet
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between min-h-5">
-                      <Label htmlFor="email">Email Address</Label>
-                      {isEmailVerified && (
-                        <span className="text-[11px] font-semibold text-[#10B981]">
-                          Verified
-                        </span>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
-                      <Input
-                        id="email"
-                        type="email"
-                        className="pl-10"
-                        disabled={!isEditingDetails}
-                        {...register("email")}
-                      />
-                    </div>
-                    {errors.email && (
-                      <p className="text-xs text-rose-600">
-                        {errors.email.message}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="phone">Phone Number</Label>
-                    <div className="relative">
-                      <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
-                      <Input
-                        id="phone"
-                        placeholder="+1 (555) 000-0000"
-                        className="pl-10"
-                        disabled={!isEditingDetails}
-                        {...register("phone")}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="dateOfBirth">Date of Birth</Label>
-                    <Input
-                      id="dateOfBirth"
-                      type="date"
-                      disabled={!isEditingDetails}
-                      {...register("dateOfBirth")}
-                    />
-                  </div>
-                </div>
-
-                <div className="dashboard-inner-box p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100">
-                      Medical &amp; Emergency Information
-                    </h3>
-                    <span className="text-[11px] text-[#64748B]">
-                      Optional baseline notes
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="bloodGroup">Blood Group</Label>
-                      <Input
-                        id="bloodGroup"
-                        placeholder="e.g. O+"
-                        disabled={!isEditingDetails}
-                        {...register("bloodGroup")}
-                      />
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100">
+                        Medical &amp; Emergency Baseline
+                      </h3>
+                      <span className="text-[11px] text-[#64748B]">
+                        Optional clinical notes
+                      </span>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="allergies">Known Allergies</Label>
-                      <Input
-                        id="allergies"
-                        placeholder="e.g. Penicillin, None"
-                        disabled={!isEditingDetails}
-                        {...register("allergies")}
-                      />
-                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="flex items-center gap-2.5">
+                        <Droplets className="h-4 w-4 text-rose-500 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B]">
+                            Blood Group
+                          </p>
+                          <p className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+                            {savedDetails.bloodGroup || (
+                              <span className="text-[#94A3B8] font-normal">
+                                Not specified
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="emergencyContact">
-                        Emergency Contact
-                      </Label>
-                      <Input
-                        id="emergencyContact"
-                        placeholder="Name and phone number"
-                        disabled={!isEditingDetails}
-                        {...register("emergencyContact")}
-                      />
-                    </div>
+                      <div className="flex items-center gap-2.5">
+                        <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B]">
+                            Known Allergies
+                          </p>
+                          <p className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                            {savedDetails.allergies || (
+                              <span className="text-[#94A3B8] font-normal">
+                                None recorded
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="address">Location / Address</Label>
-                      <div className="relative">
-                        <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
-                        <Input
-                          id="address"
-                          placeholder="City, State"
-                          className="pl-10"
-                          disabled={!isEditingDetails}
-                          {...register("address")}
-                        />
+                      <div className="flex items-center gap-2.5">
+                        <Phone className="h-4 w-4 text-[#2563EB] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B]">
+                            Emergency Contact
+                          </p>
+                          <p className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                            {savedDetails.emergencyContact || (
+                              <span className="text-[#94A3B8] font-normal">
+                                Not added yet
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <MapPin className="h-4 w-4 text-[#10B981] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748B]">
+                            Location / Address
+                          </p>
+                          <p className="text-sm font-medium text-[#111827] dark:text-slate-100 truncate">
+                            {savedDetails.address || (
+                              <span className="text-[#94A3B8] font-normal">
+                                Not added yet
+                              </span>
+                            )}
+                          </p>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
+              )}
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <p className="text-xs text-[#64748B] dark:text-slate-400">
-                    {isEditingDetails
-                      ? "Updating your email address will require verifying the new address."
-                      : "Click Edit Details to update your contact or baseline medical notes."}
-                  </p>
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    {!isEditingDetails ? (
+              {/* INTERFACE 2: Dedicated Edit Form Workspace */}
+              {detailsMode === "edit" && (
+                <form
+                  onSubmit={handleSubmit(handleReviewBeforeSave)}
+                  className="space-y-6"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="fullName">Full Name</Label>
+                      <div className="relative">
+                        <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+                        <Input
+                          id="fullName"
+                          className="pl-10"
+                          {...register("fullName")}
+                        />
+                      </div>
+                      {errors.fullName && (
+                        <p className="text-xs text-rose-600">
+                          {errors.fullName.message}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between min-h-5">
+                        <Label htmlFor="email">Email Address</Label>
+                        {isEmailVerified && (
+                          <span className="text-[11px] font-semibold text-[#10B981]">
+                            Verified
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+                        <Input
+                          id="email"
+                          type="email"
+                          className="pl-10"
+                          {...register("email")}
+                        />
+                      </div>
+                      {errors.email && (
+                        <p className="text-xs text-rose-600">
+                          {errors.email.message}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="phone">Phone Number</Label>
+                      <div className="relative">
+                        <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+                        <Input
+                          id="phone"
+                          placeholder="+1 (555) 000-0000"
+                          className="pl-10"
+                          {...register("phone")}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="dateOfBirth">Date of Birth</Label>
+                      <Input
+                        id="dateOfBirth"
+                        type="date"
+                        {...register("dateOfBirth")}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="dashboard-inner-box p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-semibold text-[#111827] dark:text-slate-100">
+                        Medical &amp; Emergency Information
+                      </h3>
+                      <span className="text-[11px] text-[#64748B]">
+                        Optional baseline notes
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="bloodGroup">Blood Group</Label>
+                        <Input
+                          id="bloodGroup"
+                          placeholder="e.g. O+"
+                          {...register("bloodGroup")}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="allergies">Known Allergies</Label>
+                        <Input
+                          id="allergies"
+                          placeholder="e.g. Penicillin, None"
+                          {...register("allergies")}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="emergencyContact">
+                          Emergency Contact
+                        </Label>
+                        <Input
+                          id="emergencyContact"
+                          placeholder="Name and phone number"
+                          {...register("emergencyContact")}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="address">Location / Address</Label>
+                        <div className="relative">
+                          <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#64748B]" />
+                          <Input
+                            id="address"
+                            placeholder="City, State"
+                            className="pl-10"
+                            {...register("address")}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                    <p className="text-xs text-[#64748B] dark:text-slate-400">
+                      {Object.keys(dirtyFields).length > 0
+                        ? `${Object.keys(dirtyFields).length} field(s) modified. Continue to review and save.`
+                        : "Make your updates above, then proceed to save."}
+                    </p>
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => setIsEditingDetails(true)}
+                        onClick={handleCancelEdit}
                       >
-                        <Pencil className="h-4 w-4" />
-                        Edit Details
+                        <X className="h-4 w-4" />
+                        Discard
                       </Button>
-                    ) : (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handleCancelEdit}
-                          disabled={isSaving}
-                        >
-                          <X className="h-4 w-4" />
-                          Cancel
-                        </Button>
-                        <Button type="submit" disabled={isSaving}>
-                          <Save className="h-4 w-4" />
-                          {isSaving ? "Saving..." : "Save Changes"}
-                        </Button>
-                      </>
-                    )}
+                      <Button type="submit">
+                        <Save className="h-4 w-4" />
+                        Review &amp; Save
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {/* INTERFACE 3: Dedicated Save Confirmation Interface */}
+              {detailsMode === "save" && pendingValues && (
+                <div className="space-y-5">
+                  <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 p-4 flex items-start gap-3">
+                    <CheckCircle2 className="h-5 w-5 text-[#10B981] shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+                        Confirm Profile Summary
+                      </p>
+                      <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                        Review the updated details below before saving them to
+                        your account.
+                        {pendingValues.email.trim().toLowerCase() !==
+                          (activeEmail || user?.email || "").toLowerCase() &&
+                          " Changing your email address will require verifying the new address."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="dashboard-inner-box p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+                    {[
+                      { label: "Full Name", value: pendingValues.fullName },
+                      { label: "Email Address", value: pendingValues.email },
+                      {
+                        label: "Phone Number",
+                        value: pendingValues.phone || "Not set",
+                      },
+                      {
+                        label: "Date of Birth",
+                        value: pendingValues.dateOfBirth
+                          ? formatClinicalDate(pendingValues.dateOfBirth)
+                          : "Not set",
+                      },
+                      {
+                        label: "Blood Group",
+                        value: pendingValues.bloodGroup || "Not set",
+                      },
+                      {
+                        label: "Known Allergies",
+                        value: pendingValues.allergies || "None recorded",
+                      },
+                      {
+                        label: "Emergency Contact",
+                        value: pendingValues.emergencyContact || "Not set",
+                      },
+                      {
+                        label: "Location / Address",
+                        value: pendingValues.address || "Not set",
+                      },
+                    ].map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-baseline justify-between gap-3 border-b border-slate-200/60 dark:border-slate-800/70 pb-2 last:border-b-0"
+                      >
+                        <span className="text-xs font-medium text-[#64748B] dark:text-slate-400">
+                          {row.label}
+                        </span>
+                        <span className="font-medium text-[#111827] dark:text-slate-100 text-right truncate max-w-[60%]">
+                          {row.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setDetailsMode("edit")}
+                      disabled={isSaving}
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                      Back to Edit
+                    </Button>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleCancelEdit}
+                        disabled={isSaving}
+                      >
+                        <X className="h-4 w-4" />
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => setSaveConfirmOpen(true)}
+                        disabled={isSaving}
+                      >
+                        {isSaving ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Saving...
+                          </>
+                        ) : (
+                          <>
+                            <Save className="h-4 w-4" />
+                            Confirm &amp; Save
+                          </>
+                        )}
+                      </Button>
+                    </div>
                   </div>
                 </div>
-              </form>
+              )}
             </CardContent>
           </Card>
         </div>
       </div>
+
+      <ConfirmAlertDialog
+        open={saveConfirmOpen}
+        title="Save profile changes?"
+        description="Are you sure you want to save these updates to your personal and medical profile?"
+        confirmLabel="Save Profile"
+        isLoading={isSaving}
+        onConfirm={handleConfirmSave}
+        onCancel={() => setSaveConfirmOpen(false)}
+      />
+
+      <ConfirmAlertDialog
+        open={pendingAvatar !== null}
+        title="Save new profile photo?"
+        description="Are you sure you want to update your account profile picture?"
+        confirmLabel="Save Photo"
+        onConfirm={handleConfirmAvatarSave}
+        onCancel={() => setPendingAvatar(null)}
+      />
     </div>
   );
 }

@@ -85,6 +85,7 @@ export function ForgotPasswordComponent() {
   const [step, setStep] = React.useState<Step>("email");
   const [isLoading, setIsLoading] = React.useState(false);
   const [userEmail, setUserEmail] = React.useState("");
+  const [resetToken, setResetToken] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = React.useState(false);
 
@@ -132,6 +133,9 @@ export function ForgotPasswordComponent() {
       });
       const resData = await response.json();
       if (!response.ok) throw new Error(resData.error || "Invalid OTP");
+      if (resData.reset_token) {
+        setResetToken(resData.reset_token);
+      }
       setStep("password");
       toast.success("Code verified");
     } catch (err) {
@@ -149,6 +153,7 @@ export function ForgotPasswordComponent() {
       const response = await api.post("/auth/reset-password", {
         email: userEmail,
         password: data.password,
+        reset_token: resetToken || undefined,
       });
       if (response.data && !response.data.success) {
         throw new Error(response.data.message || "Failed to reset password");

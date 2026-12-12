@@ -1,86 +1,110 @@
-from fastapi import (
-    APIRouter,
-    UploadFile,
-    File,
-    Depends
-)
-import os
-import shutil
-import json
+from typing import Optional
 
-from app.services.skin_analysis_service import (
-    analyze_skin_image
-)
+from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile
+
+from app.config.settings import get_max_image_bytes
+from app.services.notification_history_service import save_notification
+from app.services.skin_analysis_service import analyze_skin_image_bytes
 from app.services.skin_history_service import (
+    get_skin_history,
+    get_skin_scan_by_id,
     save_skin_analysis,
-    get_skin_history
 )
-from app.utils.serializer import (
-    serialize_list
-)
-from app.utils.auth_middleware import (
-    verify_token
-)
+from app.services.storage_service import read_private_file, store_private_file
+from app.utils.auth_middleware import verify_token
+from app.utils.exceptions import NotFoundError
+from app.utils.file_validation import validate_upload_bytes
+from app.utils.language_utils import resolve_user_language
+from app.utils.logging_config import get_logger
+from app.utils.rate_limiter import rate_limit
+from app.utils.serializer import serialize_list
 
 router = APIRouter()
+logger = get_logger("routes.skin")
 
-UPLOAD_DIR = "uploads"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+_ALLOWED_IMAGE_MIMES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+}
 
-@router.post("/analyze")
+
+@router.post("/analyze", dependencies=[Depends(rate_limit(15, 60, "skin_analyze"))])
 async def analyze_skin(
     file: UploadFile = File(...),
-    user = Depends(verify_token)
+    language: Optional[str] = Query(default=None),
+    x_user_language: Optional[str] = Header(default=None, alias="X-User-Language"),
+    user: dict = Depends(verify_token),
 ):
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
-    file_path = f"{UPLOAD_DIR}/{file.filename}"
-    
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    effective_language = resolve_user_language(
+        explicit_lang=language,
+        header_lang=x_user_language,
+        user_email=user["email"],
+    )
+    raw_bytes = await file.read()
+    safe_name, mime_type, ext = validate_upload_bytes(
+        raw_bytes,
+        file.filename,
+        allowed_mimes=_ALLOWED_IMAGE_MIMES,
+        max_bytes=get_max_image_bytes(),
+    )
 
-    try:
-        analysis_str = analyze_skin_image(file_path)
+    structured = analyze_skin_image_bytes(raw_bytes, mime_type=mime_type, language=effective_language)
+    analysis_dict = structured.model_dump()
 
-        try:
-            analysis = json.loads(analysis_str)
-        except Exception:
-            analysis = {
-                "condition": "General Observation",
-                "confidence": 0.0,
-                "severity": "Medium",
-                "recommendation": analysis_str
-            }
+    storage_key, _ = store_private_file(
+        raw_bytes,
+        user_email=user["email"],
+        ext=ext,
+        category="skin",
+    )
 
-        save_skin_analysis(
-            user.get("email", "demo-user"),
-            file_path,
-            analysis
-        )
+    scan_id = save_skin_analysis(
+        user["email"],
+        "",
+        analysis_dict,
+        storage_key=storage_key,
+        mime_type=mime_type,
+        filename=safe_name,
+    )
 
-        return {
-            "success": True,
-            "analysis": analysis,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {
-            "success": False,
-            "message": str(e) or "Failed to analyze skin image. Please try again."
-        }
-    finally:
-        # Clean up temporary uploaded file
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
+    save_notification(
+        user["email"],
+        title="Skin Analysis Completed",
+        body=f"Preliminary skin screening completed ({structured.severity} severity).",
+        notification_type="skin",
+    )
+    logger.info("Skin analysis saved scan_id=%s", scan_id)
 
-@router.get("/history")
-async def get_history(user=Depends(verify_token)):
-    history = get_skin_history(user.get("email", "demo-user"))
-    serialized = serialize_list(history)
     return {
         "success": True,
-        "data": serialized
+        "id": scan_id,
+        "image_url": f"/skin/file/{scan_id}",
+        "analysis": analysis_dict,
     }
+
+
+@router.get("/history")
+async def get_history(user: dict = Depends(verify_token)):
+    history = get_skin_history(user["email"])
+    serialized = serialize_list(history)
+    for item in serialized:
+        item.pop("storage_key", None)
+    return {
+        "success": True,
+        "data": serialized,
+    }
+
+
+@router.get("/file/{scan_id}")
+async def get_skin_file(scan_id: str, user: dict = Depends(verify_token)):
+    doc = get_skin_scan_by_id(user["email"], scan_id)
+    if not doc or not doc.get("storage_key"):
+        raise NotFoundError("Skin scan image not found.")
+    data = read_private_file(doc["storage_key"])
+    if data is None:
+        raise NotFoundError("Skin scan image is no longer available.")
+    return Response(
+        content=data,
+        media_type=doc.get("mime_type") or "image/jpeg",
+    )
