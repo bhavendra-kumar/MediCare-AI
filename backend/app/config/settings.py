@@ -99,11 +99,30 @@ def get_jwt_expiry_hours() -> int:
         return 24
 
 
+DEFAULT_VERCEL_ORIGIN_REGEX = (
+    r"^https://("
+    r"medicare-ai(-bice)?|"
+    r"medicare(-ai)?(-[a-z0-9-]+)?-bhavendra-kumar-yarramalla|"
+    r"medicare-[a-z0-9]+-bhavendras-projects-[a-z0-9]+"
+    r")\.vercel\.app$"
+)
+
+
 def get_cors_origins() -> list[str]:
     raw = (os.getenv("CORS_ORIGINS") or "*").strip()
     if raw == "*":
         return ["*"]
     return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
+
+
+def get_cors_origin_regex() -> str | None:
+    custom = (os.getenv("CORS_ORIGIN_REGEX") or "").strip()
+    if custom:
+        return custom
+    origins = get_cors_origins()
+    if origins == ["*"]:
+        return None
+    return DEFAULT_VERCEL_ORIGIN_REGEX
 
 
 def get_max_report_bytes() -> int:

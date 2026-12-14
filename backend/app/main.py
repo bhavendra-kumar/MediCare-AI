@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError
 
-from app.config.settings import get_cors_origins
+from app.config.settings import get_cors_origin_regex, get_cors_origins
 from app.database.db import check_db_health
 from app.database.indexes import ensure_indexes
 from app.routes.ai_chat import router as ai_router
@@ -46,9 +46,11 @@ fastapi_app = FastAPI(
 )
 
 cors_origins = get_cors_origins()
+cors_origin_regex = get_cors_origin_regex()
 fastapi_app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=cors_origin_regex,
     allow_credentials=cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
