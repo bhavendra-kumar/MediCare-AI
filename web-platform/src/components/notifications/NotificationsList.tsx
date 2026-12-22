@@ -56,7 +56,7 @@ export function NotificationsList() {
       const [notifRes, aptRes, repRes, skinRes] = await Promise.allSettled([
         api.get("/notifications/"),
         api.get("/appointments/"),
-        api.get("/reports/history?page=1&limit=5"),
+        api.get("/reports/history?page=1&limit=5&summary_only=true"),
         api.get("/skin/history"),
       ]);
 

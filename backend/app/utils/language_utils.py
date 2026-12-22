@@ -4,6 +4,21 @@ from typing import Callable, Literal, Optional
 from pydantic import BaseModel, Field
 
 from app.database.db import users_collection
+from app.utils.metrics import track_duration
+from app.utils.shared_cache import SharedTTLCache
+
+_USER_LANG_CACHE: SharedTTLCache[Optional[str]] = SharedTTLCache(
+    "user_lang",
+    maxsize=2048,
+    l1_ttl_seconds=15.0,
+    l2_ttl_seconds=120,
+)
+
+
+def invalidate_user_language_cache(user_email: Optional[str]) -> None:
+    if not user_email:
+        return
+    _USER_LANG_CACHE.delete(f"{id(users_collection)}:{user_email.strip().lower()}")
 
 SUPPORTED_LANGUAGES: dict[str, tuple[str, str]] = {
     "en": ("English", "English"),
@@ -90,10 +105,28 @@ _ENGLISH_STOPWORDS = {
     "my", "your", "use", "meaning",
 }
 
+_ENGLISH_MEDICAL_WORDS = {
+    "fever", "symptom", "symptoms", "symtoms", "fewer", "pain", "headache",
+    "cough", "cold", "blood", "sugar", "cholesterol", "hemoglobin", "vitamin",
+    "thyroid", "report", "reports", "skin", "rash", "acne", "doctor",
+    "appointment", "medicine", "tablet", "mild", "severe", "feeling", "tired",
+    "weakness", "dizziness", "nausea", "vomiting", "stomach", "chest",
+    "breathing", "allergy", "infection", "level", "range", "test", "results",
+    "value", "values", "today", "days", "week", "help", "check", "need",
+}
+
 _AMBIGUOUS_SHORT_TOKENS = {
     "ok", "okay", "yes", "no", "hi", "hey", "hello", "thanks", "thank",
     "hmm", "hm", "k", "fine", "good", "done", "sure", "wow", "oh",
 }
+
+_LATIN_WORDS_RE = re.compile(r"[a-z]+")
+
+_ROMANIZED_WORD_TO_LANGS: dict[str, tuple[str, ...]] = {}
+for _code, _markers in _ROMANIZED_MARKERS.items():
+    for _word in _markers:
+        _prev = _ROMANIZED_WORD_TO_LANGS.get(_word)
+        _ROMANIZED_WORD_TO_LANGS[_word] = (_code,) if _prev is None else (*_prev, _code)
 
 _EXPLICIT_SWITCH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:in|into|to)\s+english\b|\benglish\s+(?:lo|mein|me|la)\b", re.I), "en"),
@@ -145,11 +178,15 @@ def detect_explicit_language_request(text: str) -> Optional[str]:
 
 
 def _detect_indic_script(text: str) -> Optional[str]:
+    if text.isascii():
+        return None
     counts: dict[str, int] = {}
     devanagari_count = 0
     for ch in text:
         cp = ord(ch)
-        if 0x0900 <= cp <= 0x097F:
+        if cp < 0x0900 or cp > 0x0D7F:
+            continue
+        if cp <= 0x097F:
             devanagari_count += 1
             continue
         for code, start, end in _SCRIPT_RANGES:
@@ -188,7 +225,7 @@ def detect_message_language(
         )
 
     indic_lang = _detect_indic_script(cleaned)
-    latin_words = re.findall(r"[A-Za-z]+", cleaned.lower())
+    latin_words = _LATIN_WORDS_RE.findall(cleaned.lower())
 
     if indic_lang:
         style: Literal["native_script", "mixed"] = "mixed" if len(latin_words) >= 1 else "native_script"
@@ -210,20 +247,33 @@ def detect_message_language(
             source=source,
         )
 
-    # Score romanized Indian language markers vs English words
+    # Single-pass scoring across all romanized Indic languages and English vocabularies
     scores: dict[str, int] = {}
-    for code, markers in _ROMANIZED_MARKERS.items():
-        hits = sum(1 for w in latin_words if w in markers)
-        if hits > 0:
-            scores[code] = hits
-
-    eng_hits = sum(1 for w in latin_words if w in _ENGLISH_STOPWORDS)
+    eng_hits = 0
+    med_hits = 0
+    for w in latin_words:
+        langs = _ROMANIZED_WORD_TO_LANGS.get(w)
+        if langs is not None:
+            for code in langs:
+                scores[code] = scores.get(code, 0) + 1
+        if w in _ENGLISH_STOPWORDS:
+            eng_hits += 1
+        if w in _ENGLISH_MEDICAL_WORDS:
+            med_hits += 1
 
     if scores:
-        best_code, best_hits = max(scores.items(), key=lambda kv: kv[1])
+        best_code = ""
+        best_hits = 0
+        second_hits = 0
+        for code, count in scores.items():
+            if count > best_hits:
+                second_hits = best_hits
+                best_hits = count
+                best_code = code
+            elif count > second_hits:
+                second_hits = count
         # Avoid tie ambiguity when only 1 weak hit exists alongside strong English
-        sorted_scores = sorted(scores.values(), reverse=True)
-        is_tie = len(sorted_scores) > 1 and sorted_scores[0] == sorted_scores[1]
+        is_tie = second_hits == best_hits
         if best_hits >= 2 or (best_hits == 1 and not is_tie and eng_hits <= 3):
             style = "mixed" if eng_hits >= 1 else "romanized"
             conf = 0.9 if best_hits >= 2 else 0.72
@@ -235,8 +285,8 @@ def detect_message_language(
                 source=source,
             )
 
-    if eng_hits >= 2 or len(latin_words) >= 3:
-        if llm_detector is not None and eng_hits == 0:
+    if eng_hits >= 2 or med_hits >= 1 or len(latin_words) >= 3:
+        if llm_detector is not None and eng_hits == 0 and med_hits == 0:
             llm_code = llm_detector(cleaned)
             if llm_code and llm_code in SUPPORTED_LANGUAGES and llm_code != "en":
                 return LanguageDetectionResult(
@@ -249,7 +299,7 @@ def detect_message_language(
         return LanguageDetectionResult(
             detected_language="en",
             input_style="english",
-            confidence=0.85 if eng_hits >= 1 else 0.65,
+            confidence=0.85 if (eng_hits >= 1 or med_hits >= 1) else 0.65,
             explicit_requested_language=explicit_req,
             source=source,
         )
@@ -264,16 +314,22 @@ def detect_message_language(
 
 
 def get_saved_user_language(user_email: Optional[str]) -> Optional[str]:
-    """Return normalized saved user language from MongoDB, or None if not explicitly set."""
+    """Return normalized saved user language from MongoDB (with short TTL cache), or None."""
     if not user_email:
         return None
+    normalized_email = user_email.strip().lower()
+    cache_key = f"{id(users_collection)}:{normalized_email}"
+    hit, cached = _USER_LANG_CACHE.get(cache_key)
+    if hit:
+        return cached
     try:
-        user_doc = users_collection.find_one({"email": user_email}, {"language": 1})
-        if user_doc and user_doc.get("language"):
-            return normalize_language(user_doc["language"])
+        with track_duration("db"):
+            user_doc = users_collection.find_one({"email": normalized_email}, {"language": 1})
+        lang = normalize_language(user_doc["language"]) if user_doc and user_doc.get("language") else None
+        _USER_LANG_CACHE.set(cache_key, lang)
+        return lang
     except Exception:
-        pass
-    return None
+        return None
 
 
 def resolve_user_language(
@@ -313,7 +369,8 @@ def resolve_chat_language(
     5. Default 'en'.
     Never mutates the user's saved application language.
     """
-    detection = detect_message_language(message, source=source, llm_detector=llm_detector)
+    # Run fast deterministic detection first; avoid expensive LLM calls when a saved preference already exists
+    detection = detect_message_language(message, source=source, llm_detector=None)
 
     if detection.explicit_requested_language:
         return detection.explicit_requested_language, detection
@@ -328,6 +385,16 @@ def resolve_chat_language(
 
     if saved_pref:
         return saved_pref, detection
+
+    if detection.detected_language == "unknown" and llm_detector is not None:
+        detection = detect_message_language(message, source=source, llm_detector=llm_detector)
+    elif (
+        detection.detected_language == "en"
+        and detection.input_style == "english"
+        and detection.confidence < 0.75
+        and llm_detector is not None
+    ):
+        detection = detect_message_language(message, source=source, llm_detector=llm_detector)
 
     if detection.detected_language != "unknown" and detection.confidence >= 0.6:
         return detection.detected_language, detection

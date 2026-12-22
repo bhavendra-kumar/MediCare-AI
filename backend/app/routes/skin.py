@@ -1,16 +1,19 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 
 from app.config.settings import get_max_image_bytes
-from app.services.notification_history_service import save_notification
-from app.services.skin_analysis_service import analyze_skin_image_bytes
+from app.services.report_job_service import (
+    get_report_job,
+    process_skin_sync,
+    submit_skin_analysis_job,
+)
 from app.services.skin_history_service import (
     get_skin_history,
     get_skin_scan_by_id,
-    save_skin_analysis,
 )
-from app.services.storage_service import read_private_file, store_private_file
+from app.services.storage_service import read_private_file
 from app.utils.auth_middleware import verify_token
 from app.utils.exceptions import NotFoundError
 from app.utils.file_validation import validate_upload_bytes
@@ -36,56 +39,83 @@ async def analyze_skin(
     x_user_language: Optional[str] = Header(default=None, alias="X-User-Language"),
     user: dict = Depends(verify_token),
 ):
-    effective_language = resolve_user_language(
-        explicit_lang=language,
-        header_lang=x_user_language,
-        user_email=user["email"],
-    )
     raw_bytes = await file.read()
-    safe_name, mime_type, ext = validate_upload_bytes(
-        raw_bytes,
-        file.filename,
-        allowed_mimes=_ALLOWED_IMAGE_MIMES,
-        max_bytes=get_max_image_bytes(),
-    )
 
-    structured = analyze_skin_image_bytes(raw_bytes, mime_type=mime_type, language=effective_language)
-    analysis_dict = structured.model_dump()
+    def _run() -> dict:
+        effective_language = resolve_user_language(
+            explicit_lang=language,
+            header_lang=x_user_language,
+            user_email=user["email"],
+        )
+        safe_name, mime_type, ext = validate_upload_bytes(
+            raw_bytes,
+            file.filename,
+            allowed_mimes=_ALLOWED_IMAGE_MIMES,
+            max_bytes=get_max_image_bytes(),
+        )
 
-    storage_key, _ = store_private_file(
-        raw_bytes,
-        user_email=user["email"],
-        ext=ext,
-        category="skin",
-    )
+        return process_skin_sync(
+            user_email=user["email"],
+            raw_bytes=raw_bytes,
+            safe_name=safe_name,
+            mime_type=mime_type,
+            ext=ext,
+            language=effective_language,
+        )
 
-    scan_id = save_skin_analysis(
-        user["email"],
-        "",
-        analysis_dict,
-        storage_key=storage_key,
-        mime_type=mime_type,
-        filename=safe_name,
-    )
+    return await run_in_threadpool(_run)
 
-    save_notification(
-        user["email"],
-        title="Skin Analysis Completed",
-        body=f"Preliminary skin screening completed ({structured.severity} severity).",
-        notification_type="skin",
-    )
-    logger.info("Skin analysis saved scan_id=%s", scan_id)
 
+@router.post(
+    "/analyze-async",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit(20, 60, "skin_analyze"))],
+)
+async def analyze_skin_async(
+    file: UploadFile = File(...),
+    language: Optional[str] = Query(default=None),
+    x_user_language: Optional[str] = Header(default=None, alias="X-User-Language"),
+    user: dict = Depends(verify_token),
+):
+    raw_bytes = await file.read()
+
+    def _queue() -> dict:
+        effective_language = resolve_user_language(
+            explicit_lang=language,
+            header_lang=x_user_language,
+            user_email=user["email"],
+        )
+        safe_name, mime_type, ext = validate_upload_bytes(
+            raw_bytes,
+            file.filename,
+            allowed_mimes=_ALLOWED_IMAGE_MIMES,
+            max_bytes=get_max_image_bytes(),
+        )
+        return submit_skin_analysis_job(
+            user_email=user["email"],
+            raw_bytes=raw_bytes,
+            safe_name=safe_name,
+            mime_type=mime_type,
+            ext=ext,
+            language=effective_language,
+        )
+
+    return await run_in_threadpool(_queue)
+
+
+@router.get("/jobs/{job_id}")
+def skin_job_status(job_id: str, user: dict = Depends(verify_token)):
+    job = get_report_job(user["email"], job_id)
+    if not job:
+        raise NotFoundError("Skin analysis job not found.")
     return {
         "success": True,
-        "id": scan_id,
-        "image_url": f"/skin/file/{scan_id}",
-        "analysis": analysis_dict,
+        "data": job,
     }
 
 
 @router.get("/history")
-async def get_history(user: dict = Depends(verify_token)):
+def get_history(user: dict = Depends(verify_token)):
     history = get_skin_history(user["email"])
     serialized = serialize_list(history)
     for item in serialized:
@@ -97,7 +127,7 @@ async def get_history(user: dict = Depends(verify_token)):
 
 
 @router.get("/file/{scan_id}")
-async def get_skin_file(scan_id: str, user: dict = Depends(verify_token)):
+def get_skin_file(scan_id: str, user: dict = Depends(verify_token)):
     doc = get_skin_scan_by_id(user["email"], scan_id)
     if not doc or not doc.get("storage_key"):
         raise NotFoundError("Skin scan image not found.")

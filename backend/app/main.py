@@ -1,4 +1,6 @@
+import asyncio
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 
@@ -6,11 +8,16 @@ import socketio
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pymongo.errors import PyMongoError
 
-from app.config.settings import get_cors_origin_regex, get_cors_origins
-from app.database.db import check_db_health
+from app.config.settings import (
+    get_cors_origin_regex,
+    get_cors_origins,
+    get_instance_id,
+    get_shutdown_grace_seconds,
+)
+from app.database.db import check_db_health, close_db_client
 from app.database.indexes import ensure_indexes
 from app.routes.ai_chat import router as ai_router
 from app.routes.appointments import router as appointments_router
@@ -20,22 +27,52 @@ from app.routes.health_insights import router as health_router
 from app.routes.notifications import router as notifications_router
 from app.routes.reports import router as reports_router
 from app.routes.skin import router as skin_router
+from app.services.ai_capacity_service import get_ai_capacity_status
+from app.services.report_job_service import get_queue_stats
+from app.services.storage_service import get_storage_status
 from app.socket_server import sio
 from app.utils.exceptions import AppError
 from app.utils.logging_config import configure_logging, get_logger, request_id_ctx
+from app.utils.metrics import (
+    end_request_timing,
+    runtime_metrics,
+    start_request_timing,
+)
+from app.utils.redis_client import check_redis_health, close_redis_client
 
 configure_logging()
 logger = get_logger("main")
 
+INSTANCE_ID = get_instance_id()
+_APP_VERSION = "1.0.0"
+_draining = False
+_started_at = time.time()
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _draining
+    _draining = False
+    logger.info("Starting MediCare AI backend instance_id=%s version=%s", INSTANCE_ID, _APP_VERSION)
     threading.Thread(
         target=ensure_indexes,
         daemon=True,
         name="mongo-indexes-init",
     ).start()
-    yield
+    try:
+        yield
+    finally:
+        _draining = True
+        grace_s = get_shutdown_grace_seconds()
+        deadline = time.monotonic() + grace_s
+        while time.monotonic() < deadline:
+            snap = runtime_metrics.snapshot()
+            if snap.get("active_requests", 0) <= 0:
+                break
+            await asyncio.sleep(0.25)
+        logger.info("Shutting down MediCare AI backend instance_id=%s cleanly.", INSTANCE_ID)
+        close_redis_client()
+        close_db_client()
 
 
 fastapi_app = FastAPI(
@@ -62,19 +99,50 @@ fastapi_app.add_middleware(
 async def request_context_middleware(request: Request, call_next):
     req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
     token = request_id_ctx.set(req_id)
+    timing_token = start_request_timing()
+    runtime_metrics.inc_active()
+    status_code = 500
     try:
         response = await call_next(request)
+        status_code = response.status_code
         response.headers["X-Request-ID"] = req_id
+        response.headers["X-Instance-ID"] = INSTANCE_ID
+        timings = end_request_timing(timing_token)
+        total_ms = timings.get("total_ms", 0.0)
+        runtime_metrics.observe("http_request", total_ms)
+        response.headers["X-Process-Time-Ms"] = str(total_ms)
+        server_timing = [f"app;dur={total_ms}"]
+        for stage in ("db", "ai", "ocr", "auth"):
+            if stage in timings:
+                server_timing.append(f"{stage};dur={timings[stage]}")
+        response.headers["Server-Timing"] = ", ".join(server_timing)
+
+        path = request.url.path
+        if total_ms >= 500.0 or path.startswith(("/ai/", "/reports/", "/skin/", "/auth/", "/dashboard/")):
+            logger.info(
+                "HTTP %s %s status=%s total_ms=%.1f stages=%s",
+                request.method,
+                path,
+                status_code,
+                total_ms,
+                {k: v for k, v in timings.items() if k != "total_ms"},
+            )
         return response
+    except Exception:
+        end_request_timing(timing_token)
+        raise
     finally:
+        runtime_metrics.dec_active()
         request_id_ctx.reset(token)
 
 
 @fastapi_app.exception_handler(AppError)
 async def app_error_handler(_request: Request, exc: AppError):
+    runtime_metrics.inc_error(exc.error_code)
     logger.warning("Handled AppError [%s]: %s", exc.error_code, exc.user_message)
     return JSONResponse(
         status_code=exc.status_code,
+        headers=exc.headers,
         content={
             "success": False,
             "error_code": exc.error_code,
@@ -127,15 +195,94 @@ async def unhandled_exception_handler(_request: Request, exc: Exception):
     )
 
 
-@fastapi_app.get("/health")
-async def health_check():
-    db_ok = check_db_health()
+@fastapi_app.get("/health/live")
+def liveness_check():
+    """Fast process liveness probe with no external dependency blocking."""
     return {
-        "status": "healthy" if db_ok else "degraded",
+        "status": "alive",
+        "instance_id": INSTANCE_ID,
+        "version": _APP_VERSION,
+        "uptime_seconds": round(time.time() - _started_at, 1),
+    }
+
+
+@fastapi_app.get("/health/ready")
+def readiness_check():
+    """Load-balancer readiness probe: returns 503 when draining or MongoDB is unreachable."""
+    db_ok = check_db_health()
+    ready = db_ok and not _draining
+    payload = {
+        "status": "ready" if ready else "not_ready",
         "service": "medicare-ai",
-        "version": "1.0.0",
+        "version": _APP_VERSION,
+        "instance_id": INSTANCE_ID,
+        "draining": _draining,
+        "database": "connected" if db_ok else "unreachable",
+        "redis": check_redis_health(),
+        "storage": get_storage_status(),
+        "queue": get_queue_stats(),
+        "ai_capacity": get_ai_capacity_status(),
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
+@fastapi_app.get("/health")
+def health_check(details: bool = False):
+    db_ok = check_db_health()
+    healthy = db_ok and not _draining
+    payload = {
+        "status": "healthy" if healthy else "degraded",
+        "service": "medicare-ai",
+        "version": _APP_VERSION,
+        "instance_id": INSTANCE_ID,
+        "draining": _draining,
         "database": "connected" if db_ok else "unreachable",
     }
+    if details:
+        payload["redis"] = check_redis_health()
+        payload["storage"] = get_storage_status()
+        payload["queue"] = get_queue_stats()
+        payload["ai_capacity"] = get_ai_capacity_status()
+        payload["metrics"] = runtime_metrics.snapshot()
+    return JSONResponse(status_code=200 if healthy else 503, content=payload)
+
+
+@fastapi_app.get("/metrics", include_in_schema=False)
+def prometheus_metrics():
+    """Prometheus-compatible metrics exposition for autoscaling and monitoring."""
+    snap = runtime_metrics.snapshot()
+    queue = get_queue_stats()
+    ai_cap = get_ai_capacity_status()
+    lines = [
+        "# HELP medicare_instance_draining Whether this backend instance is draining traffic.",
+        "# TYPE medicare_instance_draining gauge",
+        f'medicare_instance_draining{{instance="{INSTANCE_ID}"}} {1 if _draining else 0}',
+        "# HELP medicare_active_requests In-flight HTTP requests on this instance.",
+        "# TYPE medicare_active_requests gauge",
+        f'medicare_active_requests{{instance="{INSTANCE_ID}"}} {snap.get("active_requests", 0)}',
+        "# HELP medicare_job_queue_depth Cluster-wide jobs by status.",
+        "# TYPE medicare_job_queue_depth gauge",
+        f'medicare_job_queue_depth{{status="queued"}} {queue.get("queued", 0)}',
+        f'medicare_job_queue_depth{{status="processing"}} {queue.get("processing", 0)}',
+        f'medicare_job_queue_depth{{status="failed"}} {queue.get("failed", 0)}',
+        "# HELP medicare_active_workers Live background worker processes.",
+        "# TYPE medicare_active_workers gauge",
+        f'medicare_active_workers {queue.get("active_workers", 0)}',
+        "# HELP medicare_ai_active_leases Cluster-wide active Gemini API concurrency leases.",
+        "# TYPE medicare_ai_active_leases gauge",
+        f'medicare_ai_active_leases {ai_cap.get("active_global_leases", 0)}',
+        "# HELP medicare_ai_local_requests Active Gemini requests inside this process.",
+        "# TYPE medicare_ai_local_requests gauge",
+        f'medicare_ai_local_requests{{instance="{INSTANCE_ID}"}} {ai_cap.get("active_local_requests", 0)}',
+    ]
+    for metric_name, stat in snap.get("latencies", {}).items():
+        safe = metric_name.replace("-", "_")
+        lines.append(f'medicare_stage_count{{instance="{INSTANCE_ID}",stage="{safe}"}} {stat["count"]}')
+        lines.append(f'medicare_stage_avg_ms{{instance="{INSTANCE_ID}",stage="{safe}"}} {stat["avg_ms"]}')
+        lines.append(f'medicare_stage_p95_ms{{instance="{INSTANCE_ID}",stage="{safe}"}} {stat["p95_ms"]}')
+    for err_code, count in snap.get("errors", {}).items():
+        lines.append(f'medicare_errors_total{{instance="{INSTANCE_ID}",code="{err_code}"}} {count}')
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 fastapi_app.include_router(ai_router, prefix="/ai", tags=["AI"])

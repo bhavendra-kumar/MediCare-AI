@@ -6,7 +6,10 @@ from app.database.db import (
     reports_collection,
     skin_collection,
 )
-from app.services.dashboard_service import generate_dashboard
+from app.services.dashboard_service import (
+    compute_dashboard_from_records,
+    fetch_dashboard_records,
+)
 from app.utils.language_utils import normalize_language
 
 _INSIGHTS_STRINGS: dict[str, dict[str, Any]] = {
@@ -142,16 +145,20 @@ def save_health_score(user_id: str, score: int, risk_level: str) -> None:
     health_scores_collection.insert_one(data)
 
 
-def generate_health_insights(user_id: str, language: str = "en") -> dict[str, Any]:
-    """Compute real, user-specific health insights from persisted medical records in user's language."""
+def compute_health_insights_from_records(
+    reports: list[dict[str, Any]],
+    skin_scans: list[dict[str, Any]],
+    appointments: list[dict[str, Any]],
+    *,
+    summary: dict[str, Any] | None = None,
+    language: str = "en",
+) -> dict[str, Any]:
+    """Compute real, user-specific health insights from pre-fetched records."""
     lang_code = normalize_language(language)
     strings = _INSIGHTS_STRINGS.get(lang_code, _INSIGHTS_STRINGS["en"])
 
-    dashboard = generate_dashboard(user_id)
+    dashboard = summary or compute_dashboard_from_records(reports, skin_scans, appointments)
     score = dashboard["health_score"]
-    reports = list(reports_collection.find({"user_id": user_id}).sort("created_at", -1).limit(10))
-    skin_scans = list(skin_collection.find({"user_id": user_id}).sort("created_at", -1).limit(5))
-    appointments = list(appointments_collection.find({"user_id": user_id}).sort("created_at", -1).limit(5))
 
     if dashboard["reports_count"] == 0 and dashboard["skin_analysis_count"] == 0:
         return {
@@ -170,7 +177,7 @@ def generate_health_insights(user_id: str, language: str = "en") -> dict[str, An
 
     recommendations: list[str] = []
 
-    for rep in reports:
+    for rep in reports[:10]:
         structured = rep.get("structured_analysis")
         if isinstance(structured, dict):
             for finding in (structured.get("abnormal_findings") or [])[:2]:
@@ -184,7 +191,7 @@ def generate_health_insights(user_id: str, language: str = "en") -> dict[str, An
                 if obs not in recommendations:
                     recommendations.append(obs)
 
-    for scan in skin_scans:
+    for scan in skin_scans[:5]:
         analysis = scan.get("analysis")
         if isinstance(analysis, dict) and analysis.get("severity") in {"Medium", "High"}:
             recommendations.append(
@@ -212,3 +219,19 @@ def generate_health_insights(user_id: str, language: str = "en") -> dict[str, An
         "language": lang_code,
         "recommendations": recommendations[:5],
     }
+
+
+def generate_health_insights(user_id: str, language: str = "en") -> dict[str, Any]:
+    """Compute real, user-specific health insights from persisted medical records in user's language."""
+    reports, skin_scans, appointments = fetch_dashboard_records(
+        user_id,
+        reports_col=reports_collection,
+        skin_col=skin_collection,
+        appointments_col=appointments_collection,
+    )
+    return compute_health_insights_from_records(
+        reports,
+        skin_scans,
+        appointments,
+        language=language,
+    )

@@ -1,0 +1,190 @@
+{
+  "timestamp": "2026-12-22T11:10:08.495594+00:00",
+  "checks": {
+    "active_workers_started": 2,
+    "distribution_30_requests": {
+      "api-1": 10,
+      "api-2": 10,
+      "api-3": 10
+    },
+    "cross_instance_auth": "passed",
+    "cross_instance_slot_hold_conflict": "passed (409 on api-3)",
+    "shared_storage_and_isolation": "passed",
+    "duplicate_job_prevention": {
+      "submitted": 5,
+      "unique_jobs_created": 1,
+      "deduplicated_count": 4
+    },
+    "job_survived_api_crash": {
+      "submitted_on": "api-1",
+      "killed_instance": "api-1",
+      "polled_on": "api-2",
+      "handled_by": "worker-worker-1-8024",
+      "final_status": "completed",
+      "attempts": 1,
+      "processing_ms": 28498.0
+    },
+    "failover_and_recovery": {
+      "unhealthy_detection_ms": 2286.2,
+      "errors_with_api1_down": 0,
+      "recovery_detection_ms": 1042.3,
+      "healthy_after_recovery": [
+        "api-1",
+        "api-2",
+        "api-3"
+      ]
+    },
+    "shared_rate_limiting": {
+      "statuses_across_3_instances": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        429
+      ],
+      "blocked_429_count": 1
+    },
+    "worker_crash_lease_recovery": {
+      "previous_worker": "dead-worker-simulated",
+      "recovered_by": "worker-worker-1-8024",
+      "attempts_after_recovery": 2
+    }
+  },
+  "load_tests": {
+    "endpoint": "GET /appointments/doctors (authenticated MongoDB read)",
+    "single_instance": [
+      {
+        "concurrency": 10,
+        "requests": 80,
+        "duration_s": 1.631,
+        "rps": 49.1,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 196.52,
+        "p95_ms": 279.03,
+        "p99_ms": 329.67,
+        "avg_ms": 198.68,
+        "instance_distribution": {
+          "api-1": 80
+        }
+      },
+      {
+        "concurrency": 25,
+        "requests": 150,
+        "duration_s": 3.352,
+        "rps": 44.8,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 522.99,
+        "p95_ms": 748.96,
+        "p99_ms": 798.88,
+        "avg_ms": 539.49,
+        "instance_distribution": {
+          "api-1": 150
+        }
+      },
+      {
+        "concurrency": 50,
+        "requests": 250,
+        "duration_s": 5.53,
+        "rps": 45.2,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 1013.87,
+        "p95_ms": 1853.11,
+        "p99_ms": 2070.96,
+        "avg_ms": 1077.55,
+        "instance_distribution": {
+          "api-1": 250
+        }
+      },
+      {
+        "concurrency": 100,
+        "requests": 400,
+        "duration_s": 8.443,
+        "rps": 47.4,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 2061.78,
+        "p95_ms": 2707.33,
+        "p99_ms": 3167.61,
+        "avg_ms": 2000.04,
+        "instance_distribution": {
+          "api-1": 400
+        }
+      }
+    ],
+    "three_instance_lb": [
+      {
+        "concurrency": 10,
+        "requests": 80,
+        "duration_s": 0.703,
+        "rps": 113.9,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 82.08,
+        "p95_ms": 134.67,
+        "p99_ms": 167.23,
+        "avg_ms": 85.14,
+        "instance_distribution": {
+          "api-2": 27,
+          "api-3": 26,
+          "api-1": 27
+        }
+      },
+      {
+        "concurrency": 25,
+        "requests": 150,
+        "duration_s": 1.463,
+        "rps": 102.5,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 218.74,
+        "p95_ms": 370.09,
+        "p99_ms": 424.15,
+        "avg_ms": 229.71,
+        "instance_distribution": {
+          "api-3": 49,
+          "api-1": 52,
+          "api-2": 49
+        }
+      },
+      {
+        "concurrency": 50,
+        "requests": 250,
+        "duration_s": 2.254,
+        "rps": 110.9,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 402.72,
+        "p95_ms": 649.52,
+        "p99_ms": 777.1,
+        "avg_ms": 420.18,
+        "instance_distribution": {
+          "api-1": 83,
+          "api-3": 82,
+          "api-2": 85
+        }
+      },
+      {
+        "concurrency": 100,
+        "requests": 400,
+        "duration_s": 3.708,
+        "rps": 107.9,
+        "error_count": 0,
+        "error_rate_pct": 0.0,
+        "p50_ms": 864.34,
+        "p95_ms": 1315.81,
+        "p99_ms": 1771.9,
+        "avg_ms": 875.66,
+        "instance_distribution": {
+          "api-2": 133,
+          "api-1": 134,
+          "api-3": 133
+        }
+      }
+    ]
+  }
+}

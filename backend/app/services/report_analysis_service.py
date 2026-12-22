@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import re
 from collections import defaultdict
 from typing import Literal, Optional
@@ -393,11 +394,17 @@ def _summarize_chunk(chunk: str, idx: int, total: int) -> str:
     Report Part {idx}:
     {chunk}
     """
-    return generate_text(prompt, thinking_level="low")
+    return generate_text(prompt, thinking_level="low", task_type="chunk_extract")
+
+
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MULTI_DOT_NUM_RE = re.compile(r"\d+\.\d+\.\d+")
+_MULTI_WS_RE = re.compile(r"\s+")
+_UNCERTAIN_MARKERS = ("unclear", "illegible", "pending", "approx", "unknown", "n/a", "corrupt")
 
 
 def _normalize_test_key(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+    return _NON_ALNUM_RE.sub("", (name or "").lower())
 
 
 def _is_missing_str(val: Optional[str]) -> bool:
@@ -409,9 +416,88 @@ def _is_missing_str(val: Optional[str]) -> bool:
 
 def _is_uncertain_value(val: str) -> bool:
     cleaned = (val or "").strip().lower()
-    return not cleaned or "?" in cleaned or any(
-        marker in cleaned for marker in ("unclear", "illegible", "pending", "approx", "unknown", "n/a")
-    )
+    if not cleaned or "?" in cleaned or "#" in cleaned or "*" in cleaned:
+        return True
+    if _MULTI_DOT_NUM_RE.search(cleaned):
+        return True
+    return any(marker in cleaned for marker in _UNCERTAIN_MARKERS)
+
+
+_SINGLE_NUM_RE = re.compile(r"^\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*$")
+_RANGE_RE = re.compile(
+    r"^\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*([+-]?\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s*[A-Za-z%/µμ0-9^·\-\s]*)?$",
+    re.IGNORECASE,
+)
+_UPPER_RE = re.compile(
+    r"^\s*(<=|<|less\s+than|up\s+to)\s*([+-]?\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s*[A-Za-z%/µμ0-9^·\-\s]*)?$",
+    re.IGNORECASE,
+)
+_LOWER_RE = re.compile(
+    r"^\s*(>=|>|greater\s+than|above)\s*([+-]?\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s*[A-Za-z%/µμ0-9^·\-\s]*)?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_numeric_value(val: str) -> Optional[float]:
+    m = _SINGLE_NUM_RE.match(val or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _classify_against_single_range(value: float, ref_str: str) -> Optional[Literal["Normal", "High", "Low"]]:
+    """Deterministically verify value against an unambiguous single numeric reference range."""
+    cleaned = (ref_str or "").strip()
+    if not cleaned:
+        return None
+    # Skip multi-tier / sex-specific / age-specific range strings
+    lowered = cleaned.lower()
+    if any(k in lowered for k in ("male", "female", "men", "women", "adult", "child", "borderline", "trimester", ";", ",")):
+        return None
+
+    m_range = _RANGE_RE.match(cleaned)
+    if m_range:
+        try:
+            low = float(m_range.group(1).replace(",", ""))
+            high = float(m_range.group(2).replace(",", ""))
+            if low <= high:
+                if value < low:
+                    return "Low"
+                if value > high:
+                    return "High"
+                return "Normal"
+        except ValueError:
+            return None
+
+    m_upper = _UPPER_RE.match(cleaned)
+    if m_upper:
+        try:
+            op = m_upper.group(1).lower()
+            limit = float(m_upper.group(2).replace(",", ""))
+            if "<=" in op or "up" in op:
+                return "Normal" if value <= limit else "High"
+            return "Normal" if value < limit else "High"
+        except ValueError:
+            return None
+
+    m_lower = _LOWER_RE.match(cleaned)
+    if m_lower:
+        try:
+            op = m_lower.group(1).lower()
+            limit = float(m_lower.group(2).replace(",", ""))
+            if ">=" in op:
+                return "Normal" if value >= limit else "Low"
+            return "Normal" if value > limit else "Low"
+        except ValueError:
+            return None
+
+    return None
 
 
 def _enforce_color_categorization(
@@ -423,16 +509,18 @@ def _enforce_color_categorization(
     structured.language = lang_code
 
     by_key: dict[str, set[str]] = defaultdict(set)
+    keys: list[str] = []
     for m in structured.measurements:
-        by_key[_normalize_test_key(m.test_name)].add(re.sub(r"\s+", " ", (m.measured_value or "").strip().lower()))
+        key = _normalize_test_key(m.test_name)
+        keys.append(key)
+        by_key[key].add(_MULTI_WS_RE.sub(" ", (m.measured_value or "").strip().lower()))
     conflicting_keys = {k for k, vals in by_key.items() if len(vals) > 1}
 
     green_list: list[LabMeasurement] = []
     red_list: list[LabMeasurement] = []
     yellow_list: list[LabMeasurement] = []
 
-    for m in structured.measurements:
-        key = _normalize_test_key(m.test_name)
+    for m, key in zip(structured.measurements, keys):
         is_unitless = (m.test_name or "").strip().lower() in _UNITLESS_TESTS
         missing_ref = _is_missing_str(m.reference_range)
         missing_unit = (not is_unitless) and _is_missing_str(m.unit)
@@ -457,24 +545,37 @@ def _enforce_color_categorization(
         if reasons:
             m.category = "yellow_review"
             m.status = "Indeterminate"
-            m.review_reason = " ".join(dict.fromkeys(reasons))
+            m.review_reason = reasons[0] if len(reasons) == 1 else " ".join(dict.fromkeys(reasons))
             if not m.explanation:
                 m.explanation = m.note or m.review_reason
             yellow_list.append(m)
-        elif m.status in {"High", "Low", "Abnormal"}:
-            m.category = "red_attention"
-            m.review_reason = None
-            if not m.explanation and m.note:
-                m.explanation = m.note
-            red_list.append(m)
         else:
-            m.category = "green_normal"
-            m.status = "Normal"
-            m.review_reason = None
-            m.recommendations = []
-            if not m.explanation and m.note:
-                m.explanation = m.note
-            green_list.append(m)
+            # Deterministic numeric check against single unambiguous laboratory reference range
+            num_val = _parse_numeric_value(m.measured_value)
+            checked_status = (
+                _classify_against_single_range(num_val, m.reference_range or "")
+                if num_val is not None and m.reference_range
+                else None
+            )
+            if checked_status in {"High", "Low"}:
+                m.status = checked_status
+            elif checked_status == "Normal" and m.status in {"High", "Low", "Normal"}:
+                m.status = "Normal"
+
+            if m.status in {"High", "Low", "Abnormal"}:
+                m.category = "red_attention"
+                m.review_reason = None
+                if not m.explanation and m.note:
+                    m.explanation = m.note
+                red_list.append(m)
+            else:
+                m.category = "green_normal"
+                m.status = "Normal"
+                m.review_reason = None
+                m.recommendations = []
+                if not m.explanation and m.note:
+                    m.explanation = m.note
+                green_list.append(m)
 
     structured.green_normal = green_list
     structured.red_attention = red_list
@@ -513,11 +614,14 @@ def analyze_medical_report_structured(
 
     chunks = _chunk_text(cleaned)
     if len(chunks) > 1:
-        logger.info("Chunking long medical report into %d sections", len(chunks))
-        condensed_parts = [
-            _summarize_chunk(chunk, idx + 1, len(chunks))
-            for idx, chunk in enumerate(chunks)
-        ]
+        logger.info("Chunking long medical report into %d sections concurrently", len(chunks))
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            condensed_parts = list(
+                pool.map(
+                    lambda pair: _summarize_chunk(pair[1], pair[0] + 1, len(chunks)),
+                    enumerate(chunks),
+                )
+            )
         analysis_input = "\n\n---\n\n".join(condensed_parts)
     else:
         analysis_input = chunks[0]
@@ -538,10 +642,11 @@ def analyze_medical_report_structured(
        - "green_normal": Value is clearly within the report's provided reference range and unit is present. Provide what_it_measures and a short, reassuring plain-language explanation. Leave recommendations empty ([]) for normal tests.
        - "red_attention": Value is High, Low, or Abnormal relative to the report's reference range. Clearly set status to "High" or "Low" (or "Abnormal"), explain what_it_measures, what the result means in everyday words, why_it_matters, practical specific recommendations, and follow_up_guidance.
        - "yellow_review": Reference range is missing, unit is missing/unclear, value is uncertain, or conflicting values exist. Set status to "Indeterminate" and explain review_reason clearly.
-    5. NEVER diagnose a disease from an isolated test result (for example, do not diagnose "anemia" from low hemoglobin alone or "diabetes" from one high glucose/HbA1c alone). Explain that reference ranges are typical lab comparison guides—not a diagnosis—and a doctor evaluates them with symptoms and history.
-    6. Avoid frightening or definitive wording, and do not give generic filler advice unrelated to the actual findings.
-    7. Flag urgent_attention_needed = true ONLY if a value looks markedly abnormal/urgent and give calm urgent_guidance.
-    8. Write ALL human-readable fields (summary, simple_explanation, what_it_measures, explanation, why_it_matters, recommendations, follow_up_guidance, review_reason, recommendations_next_steps, follow_up_questions, disclaimer) in the target language specified above.
+    5. For EVERY test, make sure the explanation clearly covers in simple everyday words: (a) what the test measures, (b) what the reported value means, (c) whether it is within the provided reference range, and (d) for abnormal/uncertain results, why it matters and tailored practical next steps.
+    6. NEVER diagnose a disease from an isolated test result (for example, do not diagnose "anemia" from low hemoglobin alone or "diabetes" from one high glucose/HbA1c alone), and NEVER recommend specific medications or supplements without clinical basis. Explain that reference ranges are typical lab comparison guides—not a diagnosis—and a doctor evaluates them with symptoms and history.
+    7. Avoid frightening or definitive wording, and do not give generic filler advice unrelated to the actual findings.
+    8. Flag urgent_attention_needed = true ONLY if a value looks markedly abnormal/urgent and give calm urgent_guidance.
+    9. Write ALL human-readable fields (summary, simple_explanation, what_it_measures, explanation, why_it_matters, recommendations, follow_up_guidance, review_reason, recommendations_next_steps, follow_up_questions, disclaimer) in the target language specified above.
 
     Extracted Report Text:
     {analysis_input}

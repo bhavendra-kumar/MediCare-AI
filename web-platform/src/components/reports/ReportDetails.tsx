@@ -13,8 +13,6 @@ import {
   Loader2,
   MessageSquare,
 } from "lucide-react";
-import html2canvas from "html2canvas";
-import { jsPDF } from "jspdf";
 import { toast } from "sonner";
 import api from "@/services/api";
 import { Button } from "@/components/ui/button";
@@ -44,30 +42,48 @@ export function ReportDetails() {
   const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const fetchReport = async () => {
       try {
-        const res = await api.get("/reports/history?page=1&limit=100");
-        if (res.data?.success) {
-          const list: ReportRecord[] = res.data.data ?? [];
-          const found =
-            list.find((r) => r.filename === decodedId) ||
-            list.find((_, idx) => String(idx) === decodedId) ||
-            null;
-          setReport(found);
+        try {
+          const itemRes = await api.get(
+            `/reports/item/${encodeURIComponent(decodedId)}`
+          );
+          if (active && itemRes.data?.success && itemRes.data.data) {
+            setReport(itemRes.data.data);
+            return;
+          }
+        } catch {
+          // Fall back to history lookup only if legacy numeric index route was used
+          if (/^\d+$/.test(decodedId)) {
+            const res = await api.get("/reports/history?page=1&limit=20");
+            if (active && res.data?.success) {
+              const list: ReportRecord[] = res.data.data ?? [];
+              const found = list.find((_, idx) => String(idx) === decodedId) || null;
+              setReport(found);
+            }
+          }
         }
       } catch {
-        toast.error("Could not load report details.");
+        if (active) toast.error("Could not load report details.");
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
     fetchReport();
+    return () => {
+      active = false;
+    };
   }, [decodedId]);
 
   const handleExportPDF = async () => {
     if (!report) return;
     setIsExporting(true);
     try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import("html2canvas"),
+        import("jspdf"),
+      ]);
       const pdf = new jsPDF({
         orientation: "portrait",
         unit: "mm",

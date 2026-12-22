@@ -62,6 +62,48 @@ function normalizeConfidencePercent(value: number): number {
   return Math.min(100, Math.max(0, pct));
 }
 
+async function optimizeSkinUpload(file: File): Promise<File> {
+  if (file.size <= 450_000) return file;
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      if (scale >= 1 && file.size <= 900_000) {
+        resolve(file);
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob && blob.size < file.size) {
+            resolve(new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), { type: "image/jpeg" }));
+          } else {
+            resolve(file);
+          }
+        },
+        "image/jpeg",
+        0.86
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
+}
+
 export function SkinAnalysisFeature() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -75,7 +117,7 @@ export function SkinAnalysisFeature() {
     try {
       const res = await api.get("/skin/history");
       if (res.data?.success) {
-        setHistory((res.data.data ?? []).slice().reverse());
+        setHistory(res.data.data ?? []);
       }
     } catch {
       // Non-blocking if history fails
@@ -90,7 +132,7 @@ export function SkinAnalysisFeature() {
       try {
         const res = await api.get("/skin/history");
         if (active && res.data?.success) {
-          setHistory((res.data.data ?? []).slice().reverse());
+          setHistory(res.data.data ?? []);
         }
       } catch {
         // Non-blocking if history fails
@@ -134,8 +176,9 @@ export function SkinAnalysisFeature() {
     if (!selectedFile) return;
     setIsAnalyzing(true);
     try {
+      const optimizedFile = await optimizeSkinUpload(selectedFile);
       const formData = new FormData();
-      formData.append("file", selectedFile);
+      formData.append("file", optimizedFile);
 
       const response = await api.post("/skin/analyze", formData, {
         headers: {

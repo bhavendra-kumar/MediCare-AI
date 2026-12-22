@@ -21,7 +21,7 @@ class ChatRequest(BaseModel):
 
 
 @router.post("/chat", dependencies=[Depends(rate_limit(30, 60, "ai_chat"))])
-async def ai_chat(
+def ai_chat(
     data: ChatRequest,
     x_user_language: Optional[str] = Header(default=None, alias="X-User-Language"),
     user: dict = Depends(verify_token),
@@ -49,7 +49,7 @@ async def ai_chat(
 
 
 @router.get("/history")
-async def chat_history(
+def chat_history(
     limit: int = Query(50, ge=1, le=200),
     user: dict = Depends(verify_token),
 ):
@@ -61,7 +61,7 @@ async def chat_history(
 
 
 @router.delete("/history")
-async def delete_chat_history(user: dict = Depends(verify_token)):
+def delete_chat_history(user: dict = Depends(verify_token)):
     deleted = clear_conversations(user["email"])
     return {
         "success": True,

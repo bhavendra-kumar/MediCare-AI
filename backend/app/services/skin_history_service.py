@@ -37,8 +37,8 @@ def save_skin_analysis(
 
 def get_skin_history(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
     return list(
-        skin_collection.find({"user_id": user_id})
-        .sort("created_at", 1)
+        skin_collection.find({"user_id": user_id}, {"storage_key": 0})
+        .sort("created_at", -1)
         .limit(limit)
     )
 

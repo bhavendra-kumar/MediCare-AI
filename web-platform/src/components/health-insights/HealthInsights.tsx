@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -64,19 +64,17 @@ export function HealthInsights() {
     let active = true;
 
     const load = async () => {
-      const [insRes, dashRes, repRes] = await Promise.allSettled([
-        api.get("/health-insights/"),
-        api.get("/dashboard/health-score"),
+      const [overviewRes, repRes] = await Promise.allSettled([
+        api.get("/dashboard/overview"),
         api.get("/reports/history?page=1&limit=10"),
       ]);
 
       if (!active) return;
 
-      if (insRes.status === "fulfilled" && insRes.value.data?.success) {
-        setInsights(insRes.value.data.data);
-      }
-      if (dashRes.status === "fulfilled" && dashRes.value.data?.success) {
-        setDashboard(dashRes.value.data.data);
+      if (overviewRes.status === "fulfilled" && overviewRes.value.data?.success) {
+        const data = overviewRes.value.data.data;
+        if (data?.insights) setInsights(data.insights);
+        if (data?.summary) setDashboard(data.summary);
       }
       if (repRes.status === "fulfilled" && repRes.value.data?.success) {
         setReports(repRes.value.data.data ?? []);
@@ -102,28 +100,35 @@ export function HealthInsights() {
       ? "Moderate"
       : "Attention Needed");
 
-  const activityData = [
-    {
-      category: "Reports",
-      count: dashboard?.reports_count ?? reports.length,
-      color: "#2563EB",
-    },
-    {
-      category: "Skin Scans",
-      count: dashboard?.skin_analysis_count ?? 0,
-      color: "#059669",
-    },
-    {
-      category: "Visits",
-      count: dashboard?.appointments_count ?? 0,
-      color: "#4F46E5",
-    },
-  ];
+  const activityData = useMemo(
+    () => [
+      {
+        category: "Reports",
+        count: dashboard?.reports_count ?? reports.length,
+        color: "#2563EB",
+      },
+      {
+        category: "Skin Scans",
+        count: dashboard?.skin_analysis_count ?? 0,
+        color: "#059669",
+      },
+      {
+        category: "Visits",
+        count: dashboard?.appointments_count ?? 0,
+        color: "#4F46E5",
+      },
+    ],
+    [dashboard?.reports_count, dashboard?.skin_analysis_count, dashboard?.appointments_count, reports.length]
+  );
 
-  const recentIndicators = reports
-    .slice(0, 3)
-    .flatMap((r) => extractIndicatorsFromAnalysis(r.analysis))
-    .slice(0, 6);
+  const recentIndicators = useMemo(
+    () =>
+      reports
+        .slice(0, 3)
+        .flatMap((r) => extractIndicatorsFromAnalysis(r.analysis))
+        .slice(0, 6),
+    [reports]
+  );
 
   return (
     <div className="space-y-6 pb-10">

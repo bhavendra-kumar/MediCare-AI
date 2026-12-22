@@ -10,7 +10,7 @@ router = APIRouter()
 
 
 @router.get("/")
-async def health_insights(
+def health_insights(
     language: Optional[str] = Query(default=None),
     x_user_language: Optional[str] = Header(default=None, alias="X-User-Language"),
     user: dict = Depends(verify_token),

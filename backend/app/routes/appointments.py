@@ -56,7 +56,7 @@ def _optional_user_email(authorization: str | None) -> str | None:
 
 
 @router.get("/doctors")
-async def doctors(
+def doctors(
     tz_offset: int | None = Query(default=None),
     authorization: str | None = Header(default=None),
 ):
@@ -69,7 +69,7 @@ async def doctors(
 
 
 @router.get("/slots")
-async def doctor_slots(
+def doctor_slots(
     doctor: str = Query(..., min_length=2, max_length=120),
     date: str = Query(..., min_length=8, max_length=32),
     tz_offset: int | None = Query(default=None),
@@ -89,7 +89,7 @@ async def doctor_slots(
 
 
 @router.post("/hold")
-async def hold_slot(data: SlotHoldModel, user: dict = Depends(verify_token)):
+def hold_slot(data: SlotHoldModel, user: dict = Depends(verify_token)):
     doctor_name = data.doctor.strip()
     if not doctor_name:
         raise ValidationError("Doctor name is required.")
@@ -107,7 +107,7 @@ async def hold_slot(data: SlotHoldModel, user: dict = Depends(verify_token)):
 
 
 @router.delete("/hold")
-async def unhold_slot(
+def unhold_slot(
     doctor: str | None = Query(default=None),
     date: str | None = Query(default=None),
     time: str | None = Query(default=None),
@@ -127,28 +127,61 @@ async def unhold_slot(
 
 @router.get("/stream")
 async def appointments_stream(request: Request):
-    """Server-Sent Events stream pushing real-time slot and booking changes."""
+    """Server-Sent Events stream pushing real-time slot and booking changes across all instances."""
+    from app.config.settings import get_instance_id
+    from app.database.db import slot_events_collection
+
     sub_entry = realtime_hub.subscribe()
     _, queue = sub_entry
+    my_instance = get_instance_id()
+    last_seen_ts = datetime.now(timezone.utc).timestamp()
+    use_mongo_tail = hasattr(slot_events_collection, "create_index")
 
     async def event_generator():
+        nonlocal last_seen_ts
         try:
             initial = json.dumps(
                 {
                     "event": "connected",
+                    "instance_id": my_instance,
                     "server_time": datetime.now(timezone.utc).isoformat(),
                 }
             )
             yield f"data: {initial}\n\n"
 
+            ticks_since_keepalive = 0
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    payload = await asyncio.wait_for(queue.get(), timeout=2.0)
                     yield f"data: {payload}\n\n"
+                    ticks_since_keepalive = 0
                 except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
+                    # Tail cross-instance events published by peer instances via MongoDB fallback
+                    if use_mongo_tail:
+                        try:
+                            cursor = slot_events_collection.find(
+                                {
+                                    "seq_ts": {"$gt": last_seen_ts},
+                                    "origin_instance": {"$ne": my_instance},
+                                },
+                                {"_id": 0, "seq_ts": 1, "payload": 1},
+                            ).sort("seq_ts", 1).limit(20)
+                            for ev in cursor:
+                                ts = float(ev.get("seq_ts", last_seen_ts))
+                                if ts > last_seen_ts:
+                                    last_seen_ts = ts
+                                raw = ev.get("payload")
+                                if raw:
+                                    yield f"data: {raw}\n\n"
+                                    ticks_since_keepalive = 0
+                        except Exception:
+                            pass
+                    ticks_since_keepalive += 1
+                    if ticks_since_keepalive >= 10:
+                        yield ": keepalive\n\n"
+                        ticks_since_keepalive = 0
         except asyncio.CancelledError:
             pass
         finally:
@@ -166,7 +199,7 @@ async def appointments_stream(request: Request):
 
 
 @router.post("/book")
-async def book(data: AppointmentModel, user: dict = Depends(verify_token)):
+def book(data: AppointmentModel, user: dict = Depends(verify_token)):
     doctor_name = data.doctor.strip()
     if not doctor_name:
         raise ValidationError("Doctor name is required.")
@@ -200,7 +233,7 @@ async def book(data: AppointmentModel, user: dict = Depends(verify_token)):
 
 
 @router.patch("/{appointment_id}/reschedule")
-async def reschedule(
+def reschedule(
     appointment_id: str,
     data: RescheduleModel,
     user: dict = Depends(verify_token),
@@ -228,7 +261,7 @@ async def reschedule(
 
 
 @router.get("/")
-async def appointments(user: dict = Depends(verify_token)):
+def appointments(user: dict = Depends(verify_token)):
     user_appointments = get_appointments(user["email"])
     serialized = serialize_list(user_appointments)
     return {
@@ -239,7 +272,7 @@ async def appointments(user: dict = Depends(verify_token)):
 
 
 @router.delete("/{appointment_id}")
-async def remove_appointment(appointment_id: str, user: dict = Depends(verify_token)):
+def remove_appointment(appointment_id: str, user: dict = Depends(verify_token)):
     success = delete_appointment(user["email"], appointment_id)
     if success:
         return {"success": True, "message": "Appointment deleted successfully"}

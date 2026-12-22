@@ -5,7 +5,8 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getSafeRedirectPath } from "@/lib/utils";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -23,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { GoogleAuthButton } from "@/components/auth/GoogleAuthButton";
 
 const loginSchema = z.object({
   email: z.string().email({ message: "Invalid email address" }),
@@ -41,6 +43,8 @@ const clinicalHighlights = [
 export function LoginComponent() {
   const { login } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTo = getSafeRedirectPath(searchParams.get("next"));
   const [isLoading, setIsLoading] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
 
@@ -63,7 +67,7 @@ export function LoginComponent() {
       if (response.data && response.data.success) {
         login(response.data.token, response.data.user);
         toast.success("Successfully signed in");
-        router.push("/dashboard");
+        router.push(redirectTo);
       } else {
         toast.error(
           response.data.message || "Invalid credentials. Please try again."
@@ -147,6 +151,22 @@ export function LoginComponent() {
             <p className="mt-1.5 text-sm text-[#64748B] dark:text-slate-400">
               Access your health dashboard, reports, and consultations.
             </p>
+          </div>
+
+          <div className="space-y-4">
+            <GoogleAuthButton
+              mode="login"
+              disabled={isLoading}
+              redirectTo={redirectTo}
+            />
+
+            <div className="relative flex items-center py-1">
+              <div className="grow border-t border-slate-200/80 dark:border-slate-800" />
+              <span className="mx-3 shrink text-xs font-medium uppercase tracking-wider text-slate-400">
+                or continue with email
+              </span>
+              <div className="grow border-t border-slate-200/80 dark:border-slate-800" />
+            </div>
           </div>
 
           <form className="space-y-4" onSubmit={handleSubmit(onSubmit)}>
@@ -236,7 +256,11 @@ export function LoginComponent() {
           <p className="text-center text-sm text-[#64748B] dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-slate-800">
             Don&apos;t have an account?{" "}
             <Link
-              href="/register"
+              href={
+                redirectTo !== "/dashboard"
+                  ? `/register?next=${encodeURIComponent(redirectTo)}`
+                  : "/register"
+              }
               className="font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
             >
               Create account

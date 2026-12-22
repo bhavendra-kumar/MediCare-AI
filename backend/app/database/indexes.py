@@ -1,14 +1,23 @@
 from pymongo import ASCENDING, DESCENDING
 
 from app.database.db import (
+    ai_leases_collection,
+    ai_model_cooldowns_collection,
+    ai_rate_windows_collection,
     appointments_collection,
     conversations_collection,
     doctors_collection,
+    health_scores_collection,
     notifications_collection,
     otp_collection,
+    rate_limits_collection,
+    report_jobs_collection,
     reports_collection,
     skin_collection,
+    slot_events_collection,
+    slot_holds_collection,
     users_collection,
+    worker_heartbeats_collection,
 )
 from app.utils.logging_config import get_logger
 
@@ -36,8 +45,15 @@ def ensure_indexes() -> None:
     """Create required MongoDB indexes safely without crashing startup on offline DB."""
     try:
         users_collection.create_index([("email", ASCENDING)], unique=True, background=True)
+        users_collection.create_index([("firebase_uid", ASCENDING)], sparse=True, background=True)
 
         reports_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        reports_collection.create_index([("user_id", ASCENDING), ("filename", ASCENDING)], background=True)
+        reports_collection.create_index(
+            [("user_id", ASCENDING), ("content_hash", ASCENDING), ("language", ASCENDING)],
+            sparse=True,
+            background=True,
+        )
         appointments_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         appointments_collection.create_index(
             [("doctor", ASCENDING), ("date", ASCENDING), ("slot_time", ASCENDING)],
@@ -45,7 +61,70 @@ def ensure_indexes() -> None:
         )
         skin_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         conversations_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        conversations_collection.create_index([("user_id", ASCENDING), ("_id", DESCENDING)], background=True)
         notifications_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        health_scores_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        doctors_collection.create_index([("name", ASCENDING)], background=True)
+
+        # Async report/skin analysis jobs + automatic 24h cleanup
+        report_jobs_collection.create_index([("job_id", ASCENDING)], unique=True, background=True)
+        report_jobs_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        report_jobs_collection.create_index(
+            [("status", ASCENDING), ("next_run_at", ASCENDING), ("created_at", ASCENDING)],
+            background=True,
+        )
+        report_jobs_collection.create_index(
+            [("status", ASCENDING), ("lease_until", ASCENDING)],
+            background=True,
+        )
+        report_jobs_collection.create_index(
+            [("user_id", ASCENDING), ("content_hash", ASCENDING), ("language", ASCENDING)],
+            background=True,
+        )
+        # Atomic idempotency guard: prevent duplicate active jobs across concurrent API instances
+        try:
+            report_jobs_collection.create_index(
+                [
+                    ("user_id", ASCENDING),
+                    ("content_hash", ASCENDING),
+                    ("language", ASCENDING),
+                    ("job_type", ASCENDING),
+                ],
+                name="uniq_active_job_dedup",
+                unique=True,
+                partialFilterExpression={"status": {"$in": ["queued", "processing"]}},
+                background=True,
+            )
+        except Exception as idx_exc:
+            logger.warning("Could not create uniq_active_job_dedup index: %s", type(idx_exc).__name__)
+        report_jobs_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+
+        # Shared rate limiting (MongoDB fallback when Redis is absent)
+        rate_limits_collection.create_index([("key", ASCENDING)], unique=True, background=True)
+        rate_limits_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+
+        # Cluster-wide AI concurrency leases, RPM windows, and shared model cooldowns
+        ai_leases_collection.create_index([("lease_id", ASCENDING)], unique=True, background=True)
+        ai_leases_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+        ai_rate_windows_collection.create_index([("window_key", ASCENDING)], unique=True, background=True)
+        ai_rate_windows_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+        ai_model_cooldowns_collection.create_index([("model", ASCENDING)], unique=True, background=True)
+        ai_model_cooldowns_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+
+        # Distributed appointment slot holds & cross-instance SSE event log
+        slot_holds_collection.create_index(
+            [("doctor", ASCENDING), ("date", ASCENDING), ("slot_time", ASCENDING)],
+            unique=True,
+            background=True,
+        )
+        slot_holds_collection.create_index([("user_id", ASCENDING)], background=True)
+        slot_holds_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+        slot_events_collection.create_index([("seq_ts", ASCENDING)], background=True)
+        slot_events_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
+
+        # Worker heartbeats for observability & health checks
+        worker_heartbeats_collection.create_index([("worker_id", ASCENDING)], unique=True, background=True)
+        worker_heartbeats_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)
 
         # TTL index for automatic OTP cleanup
         otp_collection.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0, background=True)

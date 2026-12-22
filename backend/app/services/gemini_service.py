@@ -1,5 +1,6 @@
 import base64
 import json
+import random
 import re
 import threading
 import time
@@ -15,6 +16,12 @@ from app.config.settings import (
     get_gemini_max_retries,
     get_gemini_model,
     get_gemini_timeout_seconds,
+)
+from app.services.ai_capacity_service import (
+    acquire_ai_slot,
+    clear_shared_model_cooldown,
+    get_cooled_down_models,
+    record_shared_model_failure,
 )
 from app.services.conversation_service import (
     get_last_conversation_language,
@@ -39,6 +46,7 @@ from app.utils.language_utils import (
     resolve_chat_language,
 )
 from app.utils.logging_config import get_logger
+from app.utils.metrics import record_stage_ms, track_duration
 from app.utils.prompts import SYSTEM_PROMPT
 
 logger = get_logger("services.gemini")
@@ -50,6 +58,12 @@ _cached_key: str = ""
 _cached_timeout_ms: int = 0
 _cooldown_lock = threading.Lock()
 _model_cooldowns: dict[str, float] = {}
+_AI_SEMAPHORE = threading.BoundedSemaphore(value=8)
+
+_FAST_MODEL_PREFERENCE = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+]
 
 _DEPRECATED_MODEL_REPLACEMENTS = {
     "gemini-2.5-flash": "gemini-4-hydrogen",
@@ -71,15 +85,21 @@ def normalize_model_name(model_name: str) -> str:
     return cleaned
 
 
-def get_model_chain(preferred_model: Optional[str] = None) -> list[str]:
-    """Return ordered list of active Gemini models with fallback support."""
+def get_model_chain(
+    preferred_model: Optional[str] = None,
+    *,
+    task_type: str = "general",
+) -> list[str]:
+    """Return ordered list of active Gemini models with task-aware latency routing."""
     env_model = normalize_model_name(get_gemini_model())
     fallback_models = [normalize_model_name(m) for m in get_gemini_fallback_models()]
-    candidates = [
-        normalize_model_name(m)
-        for m in [preferred_model, env_model, *fallback_models, *SUPPORTED_GEMINI_MODELS]
-        if m
-    ]
+
+    if not preferred_model and task_type in {"chat", "ocr", "chunk_extract", "lang_detect"}:
+        raw_candidates = [*_FAST_MODEL_PREFERENCE, env_model, *fallback_models, *SUPPORTED_GEMINI_MODELS]
+    else:
+        raw_candidates = [preferred_model, env_model, *fallback_models, *SUPPORTED_GEMINI_MODELS]
+
+    candidates = [normalize_model_name(m) for m in raw_candidates if m]
     seen: set[str] = set()
     ordered: list[str] = []
     for m in candidates:
@@ -119,39 +139,60 @@ def get_genai_client() -> genai.Client:
 def _classify_error(exc: Exception) -> str:
     if isinstance(exc, ValueError) and "empty response" in str(exc).lower():
         return "malformed_response"
-    msg = str(exc).lower()
+    msg = f"{type(exc).__name__} {exc}".lower()
     if any(m in msg for m in ("api_key_invalid", "api key not valid", "permission_denied", "unauthenticated", "401")):
         return "auth"
     if any(m in msg for m in ("400", "invalid_argument", "bad request")):
         return "invalid_request"
-    if any(m in msg for m in ("429", "rate limit", "quota", "resource_exhausted")):
+    if any(m in msg for m in ("429", "rate limit", "ratelimit", "quota", "resource_exhausted")):
         return "rate_limit"
     if any(m in msg for m in ("404", "not found", "no longer available", "unsupported")):
         return "unavailable_model"
-    if any(m in msg for m in ("timeout", "timed out", "503", "500", "unavailable", "connection")):
+    if any(
+        m in msg
+        for m in (
+            "timeout",
+            "timed out",
+            "apitimeouterror",
+            "apiconnectionerror",
+            "connecterror",
+            "connection",
+            "remoteprotocol",
+            "503",
+            "500",
+            "unavailable",
+        )
+    ):
         return "transient"
     return "unknown"
 
 
 def _record_model_failure(model_name: str, error_kind: str) -> None:
-    ttl = 30.0
+    ttl = 45.0
     if error_kind == "unavailable_model":
         ttl = 3600.0
     elif error_kind == "rate_limit":
         ttl = 300.0
+    elif error_kind == "transient":
+        ttl = 120.0
     with _cooldown_lock:
         _model_cooldowns[model_name] = time.monotonic() + ttl
+    record_shared_model_failure(model_name, ttl)
 
 
 def _clear_model_cooldown(model_name: str) -> None:
     with _cooldown_lock:
         _model_cooldowns.pop(model_name, None)
+    clear_shared_model_cooldown(model_name)
 
 
 def _prioritize_healthy_models(models: list[str]) -> list[str]:
     now = time.monotonic()
     with _cooldown_lock:
-        healthy = [m for m in models if _model_cooldowns.get(m, 0.0) <= now]
+        local_cooled = {m for m in models if _model_cooldowns.get(m, 0.0) > now}
+    shared_cooled = get_cooled_down_models(models)
+    cooled = local_cooled | shared_cooled
+    healthy = [m for m in models if m not in cooled]
     return healthy or models
 
 
@@ -207,67 +248,82 @@ def _run_interaction(
     response_format: Optional[dict[str, Any]] = None,
     thinking_level: str = "low",
     preferred_model: Optional[str] = None,
+    task_type: str = "general",
 ) -> str:
-    """Execute an Interactions API request with bounded retries and model fallback."""
+    """Execute an Interactions API request with controlled concurrency, bounded retries, and model fallback."""
     client = get_genai_client()
-    all_models = get_model_chain(preferred_model)
+    all_models = get_model_chain(preferred_model, task_type=task_type)
     max_rounds = get_gemini_max_retries()
     attempt_errors: list[tuple[str, str, str]] = []
 
-    for round_idx in range(max_rounds):
-        candidates = _prioritize_healthy_models(all_models) if round_idx == 0 else all_models
-        for model_name in candidates:
-            try:
-                kwargs: dict[str, Any] = {
-                    "model": model_name,
-                    "input": input_payload,
-                    "store": False,
-                    "generation_config": {"thinking_level": thinking_level},
-                }
-                if system_instruction:
-                    kwargs["system_instruction"] = system_instruction
-                if response_format:
-                    kwargs["response_format"] = response_format
+    with acquire_ai_slot(lease_ttl_seconds=max(30.0, get_gemini_timeout_seconds() * 3)):
+        for round_idx in range(max_rounds):
+            candidates = _prioritize_healthy_models(all_models) if round_idx == 0 else all_models
+            for model_name in candidates:
+                t_call = time.perf_counter()
+                try:
+                    kwargs: dict[str, Any] = {
+                        "model": model_name,
+                        "input": input_payload,
+                        "store": False,
+                        "generation_config": {"thinking_level": thinking_level},
+                    }
+                    if system_instruction:
+                        kwargs["system_instruction"] = system_instruction
+                    if response_format:
+                        kwargs["response_format"] = response_format
 
-                interaction = client.interactions.create(**kwargs)
-                text = (getattr(interaction, "output_text", None) or "").strip()
-                if not text:
-                    raise ValueError(f"Empty response from model '{model_name}'.")
+                    interaction = client.interactions.create(**kwargs)
+                    text = (getattr(interaction, "output_text", None) or "").strip()
+                    if not text:
+                        raise ValueError(f"Empty response from model '{model_name}'.")
 
-                _clear_model_cooldown(model_name)
-                logger.info("Gemini interaction succeeded using model=%s", model_name)
-                return text
+                    _clear_model_cooldown(model_name)
+                    elapsed_ms = (time.perf_counter() - t_call) * 1000
+                    record_stage_ms("ai", elapsed_ms)
+                    logger.info(
+                        "Gemini interaction succeeded using model=%s task=%s elapsed_ms=%.1f",
+                        model_name,
+                        task_type,
+                        elapsed_ms,
+                    )
+                    return text
 
-            except Exception as exc:
-                error_kind = _classify_error(exc)
-                attempt_errors.append((model_name, error_kind, type(exc).__name__))
-                logger.warning(
-                    "Gemini model=%s failed (kind=%s, type=%s)",
-                    model_name,
-                    error_kind,
-                    type(exc).__name__,
-                )
+                except Exception as exc:
+                    elapsed_ms = (time.perf_counter() - t_call) * 1000
+                    record_stage_ms("ai", elapsed_ms)
+                    error_kind = _classify_error(exc)
+                    attempt_errors.append((model_name, error_kind, type(exc).__name__))
+                    logger.warning(
+                        "Gemini model=%s failed (kind=%s, type=%s, elapsed_ms=%.1f)",
+                        model_name,
+                        error_kind,
+                        type(exc).__name__,
+                        elapsed_ms,
+                    )
 
-                if error_kind == "auth":
-                    raise AIServiceError(
-                        "AI service authentication failed. Please check server configuration.",
-                        status_code=503,
-                        error_code="AI_AUTH_ERROR",
-                        detail=_summarize_attempt_errors(attempt_errors),
-                    ) from exc
+                    if error_kind == "auth":
+                        raise AIServiceError(
+                            "AI service authentication failed. Please check server configuration.",
+                            status_code=503,
+                            error_code="AI_AUTH_ERROR",
+                            detail=_summarize_attempt_errors(attempt_errors),
+                        ) from exc
 
-                if error_kind == "invalid_request":
-                    raise AIServiceError(
-                        "AI request could not be processed due to invalid input.",
-                        status_code=400,
-                        error_code="AI_INVALID_REQUEST",
-                        detail=_summarize_attempt_errors(attempt_errors),
-                    ) from exc
+                    if error_kind == "invalid_request":
+                        raise AIServiceError(
+                            "AI request could not be processed due to invalid input.",
+                            status_code=400,
+                            error_code="AI_INVALID_REQUEST",
+                            detail=_summarize_attempt_errors(attempt_errors),
+                        ) from exc
 
-                _record_model_failure(model_name, error_kind)
+                    _record_model_failure(model_name, error_kind)
 
-        if round_idx < max_rounds - 1:
-            time.sleep(0.4 * (round_idx + 1))
+            if round_idx < max_rounds - 1:
+                # Exponential backoff with jitter
+                delay = min(2.0, 0.35 * (2 ** round_idx) + random.uniform(0.05, 0.2))
+                time.sleep(delay)
 
     agg_err = _select_aggregate_error(attempt_errors)
     logger.error("All Gemini fallback attempts failed [%s]: %s", agg_err.error_code, str(agg_err))
@@ -281,6 +337,7 @@ def generate_text(
     response_format: Optional[dict[str, Any]] = None,
     thinking_level: str = "low",
     preferred_model: Optional[str] = None,
+    task_type: str = "general",
 ) -> str:
     """Generate text via the google-genai Interactions API."""
     if not prompt or not prompt.strip():
@@ -295,6 +352,7 @@ def generate_text(
         response_format=response_format,
         thinking_level=thinking_level,
         preferred_model=preferred_model,
+        task_type=task_type,
     )
 
 
@@ -308,6 +366,7 @@ def generate_multimodal_text(
     response_format: Optional[dict[str, Any]] = None,
     thinking_level: str = "low",
     preferred_model: Optional[str] = None,
+    task_type: str = "general",
 ) -> str:
     """Generate text from prompt + inline base64 image/document bytes."""
     if not media_bytes:
@@ -331,6 +390,7 @@ def generate_multimodal_text(
         response_format=response_format,
         thinking_level=thinking_level,
         preferred_model=preferred_model,
+        task_type=task_type,
     )
 
 
@@ -419,7 +479,8 @@ async def generate_json_response(prompt: str) -> dict[str, Any]:
 def _build_report_context_snippet(user_id: str) -> str:
     """Summarize the authenticated user's recent uploaded reports without leaking other users' data."""
     try:
-        reports = get_reports(user_id, page=1, limit=3)
+        with track_duration("db"):
+            reports = get_reports(user_id, page=1, limit=3)
     except Exception:
         return ""
     if not reports:
@@ -456,6 +517,7 @@ def detect_language_with_llm(text: str) -> Optional[str]:
             "Ignore English medical terms like hemoglobin/sugar/cholesterol when deciding. "
             "Return ONLY the 2-letter code.\n\nMessage: " + text,
             thinking_level="low",
+            task_type="lang_detect",
         )
         code = raw.strip().lower()[:2]
         if code in SUPPORTED_LANGUAGES:
@@ -525,14 +587,16 @@ def _run_medical_chat(
         )
         return emergency_msg
 
-    history = get_recent_conversations(user_id, limit=6)
-    history_text = "\n".join(
-        [
-            f"User: {c['user_message']}\nAI: {c['ai_response']}"
-            for c in history
-            if c.get("user_message") and c.get("ai_response")
-        ]
-    )
+    with track_duration("db"):
+        history = get_recent_conversations(user_id, limit=4)
+    history_lines: list[str] = []
+    for c in history:
+        if c.get("user_message") and c.get("ai_response"):
+            u_msg = str(c["user_message"])[:400]
+            # Strip trailing boilerplate disclaimer lines to avoid bloating prompt context
+            a_msg = str(c["ai_response"]).split("\n\nNote: This information")[0][:450]
+            history_lines.append(f"User: {u_msg}\nAI: {a_msg}")
+    history_text = "\n".join(history_lines)
     report_context = _build_report_context_snippet(user_id)
 
     system_instruction = SYSTEM_PROMPT.format(
@@ -555,7 +619,8 @@ def _run_medical_chat(
     ai_response = generate_text(
         user_input,
         system_instruction=system_instruction,
-        thinking_level="low",
+        thinking_level="medium",
+        task_type="chat",
     )
 
     ai_response = filter_ai_response(ai_response)

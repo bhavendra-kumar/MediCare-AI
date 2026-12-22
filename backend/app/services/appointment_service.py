@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import re
 import threading
@@ -11,9 +12,20 @@ from datetime import datetime, time as dt_time, timedelta, timezone
 from typing import Any
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
-from app.database.db import appointments_collection, doctors_collection
+from app.config.settings import get_instance_id
+from app.database.db import (
+    appointments_collection,
+    doctors_collection,
+    slot_events_collection,
+    slot_holds_collection,
+)
 from app.utils.exceptions import ConflictError, NotFoundError, ValidationError
+from app.utils.logging_config import get_logger
+from app.utils.redis_client import get_redis_client, mark_redis_failure
+
+logger = get_logger("services.appointments")
 
 HOLD_TTL_SECONDS = 120
 
@@ -86,30 +98,179 @@ def _format_day_prefix(target_date: dt_date, today_date: dt_date) -> str:
 
 
 class AppointmentRealtimeHub:
-    """Thread-safe coordinator for short-lived slot holds and live SSE broadcasts."""
+    """
+    Cross-instance coordinator for short-lived slot holds and live SSE broadcasts.
+    - Persists holds in MongoDB (slot_holds_collection) with unique (doctor, date, slot_time)
+      so concurrent holds across different FastAPI instances cannot collide.
+    - Mirrors events via Redis pub/sub when available, else MongoDB slot_events_collection,
+      with in-memory fast path for single-process unit tests.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._holds: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._holds_by_doctor_date: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        self._holds_by_user: dict[str, set[tuple[str, str, str]]] = {}
+        self._expiry_heap: list[tuple[float, tuple[str, str, str], str]] = []
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]] = set()
 
+    def clear_holds(self) -> None:
+        with self._lock:
+            self._holds.clear()
+            self._holds_by_doctor_date.clear()
+            self._holds_by_user.clear()
+            self._expiry_heap.clear()
+        try:
+            slot_holds_collection.delete_many({})
+        except Exception:
+            pass
+
+    def _is_real_mongo_collection(self, col: Any) -> bool:
+        return hasattr(col, "create_index")
+
+    def _sync_shared_holds_for(self, doctor: str, date_str: str) -> dict[str, dict[str, Any]] | None:
+        if not self._is_real_mongo_collection(slot_holds_collection):
+            return None
+        try:
+            now_dt = datetime.now(timezone.utc)
+            docs = list(
+                slot_holds_collection.find(
+                    {
+                        "doctor": doctor,
+                        "date": date_str,
+                        "expires_at": {"$gt": now_dt},
+                    },
+                    {"_id": 0},
+                )
+            )
+            result: dict[str, dict[str, Any]] = {}
+            for doc in docs:
+                slot_time = str(doc.get("slot_time") or doc.get("time") or "")
+                if not slot_time:
+                    continue
+                exp = doc.get("expires_at")
+                exp_ts = exp.timestamp() if isinstance(exp, datetime) else float(doc.get("expires_at_ts", 0.0))
+                result[slot_time] = {
+                    "hold_id": doc.get("hold_id", ""),
+                    "user_id": doc.get("user_id", ""),
+                    "doctor": doctor,
+                    "date": date_str,
+                    "time": slot_time,
+                    "expires_at": exp_ts,
+                    "expires_at_iso": doc.get("expires_at_iso") or (
+                        exp.isoformat() if isinstance(exp, datetime) else ""
+                    ),
+                }
+            return result
+        except Exception as exc:
+            logger.debug("Shared slot_holds lookup failed (%s); falling back to local.", type(exc).__name__)
+            return None
+
+    def _index_hold_locked(self, key: tuple[str, str, str], hold_doc: dict[str, Any]) -> None:
+        prev = self._holds.get(key)
+        if prev is not None and prev["user_id"] != hold_doc["user_id"]:
+            old_user_keys = self._holds_by_user.get(prev["user_id"])
+            if old_user_keys is not None:
+                old_user_keys.discard(key)
+                if not old_user_keys:
+                    self._holds_by_user.pop(prev["user_id"], None)
+
+        self._holds[key] = hold_doc
+        dd_key = (key[0], key[1])
+        dd_bucket = self._holds_by_doctor_date.get(dd_key)
+        if dd_bucket is None:
+            dd_bucket = {}
+            self._holds_by_doctor_date[dd_key] = dd_bucket
+        dd_bucket[key[2]] = hold_doc
+
+        user_id = hold_doc["user_id"]
+        user_keys = self._holds_by_user.get(user_id)
+        if user_keys is None:
+            user_keys = set()
+            self._holds_by_user[user_id] = user_keys
+        user_keys.add(key)
+
+        heapq.heappush(self._expiry_heap, (hold_doc["expires_at"], key, hold_doc["hold_id"]))
+
+    def _remove_hold_locked(self, key: tuple[str, str, str]) -> dict[str, Any] | None:
+        hold = self._holds.pop(key, None)
+        if hold is None:
+            return None
+
+        dd_key = (key[0], key[1])
+        dd_bucket = self._holds_by_doctor_date.get(dd_key)
+        if dd_bucket is not None:
+            dd_bucket.pop(key[2], None)
+            if not dd_bucket:
+                self._holds_by_doctor_date.pop(dd_key, None)
+
+        user_id = hold["user_id"]
+        user_keys = self._holds_by_user.get(user_id)
+        if user_keys is not None:
+            user_keys.discard(key)
+            if not user_keys:
+                self._holds_by_user.pop(user_id, None)
+        return hold
+
     def _prune_expired_locked(self, now_ts: float) -> list[tuple[str, str, str]]:
-        expired = [key for key, item in self._holds.items() if item["expires_at"] <= now_ts]
-        for key in expired:
-            self._holds.pop(key, None)
-        return expired
+        # Handle direct test mutations if someone inserts into _holds without indexing
+        if not self._expiry_heap and self._holds:
+            expired = [key for key, item in self._holds.items() if item["expires_at"] <= now_ts]
+            for key in expired:
+                self._remove_hold_locked(key)
+            return expired
+
+        expired_keys: list[tuple[str, str, str]] = []
+        while self._expiry_heap and self._expiry_heap[0][0] <= now_ts:
+            exp_ts, key, hold_id = heapq.heappop(self._expiry_heap)
+            current = self._holds.get(key)
+            # Skip stale heap entries from overwritten or already-released holds
+            if current is None or current["hold_id"] != hold_id or current["expires_at"] != exp_ts:
+                continue
+            self._remove_hold_locked(key)
+            expired_keys.append(key)
+        return expired_keys
 
     def active_holds_for(self, doctor: str, date_str: str) -> dict[str, dict[str, Any]]:
+        shared = self._sync_shared_holds_for(doctor, date_str)
+        if shared is not None:
+            return shared
         now_ts = time.time()
         with self._lock:
             self._prune_expired_locked(now_ts)
-            result: dict[str, dict[str, Any]] = {}
-            for (d_name, d_date, d_time), hold in self._holds.items():
-                if d_name == doctor and d_date == date_str:
-                    result[d_time] = dict(hold)
-            return result
+            bucket = self._holds_by_doctor_date.get((doctor, date_str))
+            if not bucket:
+                return {}
+            return {slot_time: dict(hold) for slot_time, hold in bucket.items()}
 
     def get_hold(self, doctor: str, date_str: str, canonical_time: str) -> dict[str, Any] | None:
+        if self._is_real_mongo_collection(slot_holds_collection):
+            try:
+                now_dt = datetime.now(timezone.utc)
+                doc = slot_holds_collection.find_one(
+                    {
+                        "doctor": doctor,
+                        "date": date_str,
+                        "slot_time": canonical_time,
+                        "expires_at": {"$gt": now_dt},
+                    },
+                    {"_id": 0},
+                )
+                if doc:
+                    exp = doc.get("expires_at")
+                    exp_ts = exp.timestamp() if isinstance(exp, datetime) else float(doc.get("expires_at_ts", 0.0))
+                    return {
+                        "hold_id": doc.get("hold_id", ""),
+                        "user_id": doc.get("user_id", ""),
+                        "doctor": doctor,
+                        "date": date_str,
+                        "time": canonical_time,
+                        "expires_at": exp_ts,
+                        "expires_at_iso": doc.get("expires_at_iso", ""),
+                    }
+                return None
+            except Exception as exc:
+                logger.debug("Shared get_hold failed (%s); falling back to local.", type(exc).__name__)
         now_ts = time.time()
         with self._lock:
             self._prune_expired_locked(now_ts)
@@ -125,9 +286,109 @@ class AppointmentRealtimeHub:
         canonical_time: str,
         ttl_seconds: int = HOLD_TTL_SECONDS,
     ) -> dict[str, Any]:
-        now_ts = time.time()
+        now_dt = datetime.now(timezone.utc)
+        now_ts = now_dt.timestamp()
         expires_at = now_ts + ttl_seconds
+        expires_dt = now_dt + timedelta(seconds=ttl_seconds)
+        expires_iso = expires_dt.isoformat()
+        hold_id = uuid.uuid4().hex[:12]
         released_events: list[dict[str, Any]] = []
+
+        if self._is_real_mongo_collection(slot_holds_collection):
+            try:
+                # Prune expired hold on the exact target slot first
+                slot_holds_collection.delete_many(
+                    {
+                        "doctor": doctor,
+                        "date": date_str,
+                        "slot_time": canonical_time,
+                        "expires_at": {"$lte": now_dt},
+                    }
+                )
+                existing_doc = slot_holds_collection.find_one(
+                    {"doctor": doctor, "date": date_str, "slot_time": canonical_time},
+                    {"_id": 0},
+                )
+                if existing_doc and existing_doc.get("user_id") != user_id:
+                    raise ConflictError(
+                        "This slot is currently being reserved by another patient. Please pick another time.",
+                        error_code="SLOT_HELD",
+                    )
+
+                # Release previous holds by this user across all instances
+                prev_holds = list(
+                    slot_holds_collection.find({"user_id": user_id}, {"_id": 0, "doctor": 1, "date": 1, "slot_time": 1})
+                )
+                for ph in prev_holds:
+                    if (ph.get("doctor"), ph.get("date"), ph.get("slot_time")) != (doctor, date_str, canonical_time):
+                        slot_holds_collection.delete_one(
+                            {
+                                "user_id": user_id,
+                                "doctor": ph.get("doctor"),
+                                "date": ph.get("date"),
+                                "slot_time": ph.get("slot_time"),
+                            }
+                        )
+                        released_events.append(
+                            {
+                                "event": "slot_released",
+                                "doctor": ph.get("doctor"),
+                                "date": ph.get("date"),
+                                "time": ph.get("slot_time"),
+                            }
+                        )
+
+                hold_doc = {
+                    "hold_id": hold_id,
+                    "user_id": user_id,
+                    "doctor": doctor,
+                    "date": date_str,
+                    "slot_time": canonical_time,
+                    "time": canonical_time,
+                    "expires_at": expires_dt,
+                    "expires_at_ts": expires_at,
+                    "expires_at_iso": expires_iso,
+                    "instance_id": get_instance_id(),
+                }
+                if existing_doc and existing_doc.get("user_id") == user_id:
+                    slot_holds_collection.update_one(
+                        {"doctor": doctor, "date": date_str, "slot_time": canonical_time, "user_id": user_id},
+                        {"$set": hold_doc},
+                    )
+                else:
+                    try:
+                        slot_holds_collection.insert_one(hold_doc)
+                    except DuplicateKeyError as exc:
+                        raise ConflictError(
+                            "This slot is currently being reserved by another patient. Please pick another time.",
+                            error_code="SLOT_HELD",
+                        ) from exc
+
+                ret = {
+                    "hold_id": hold_id,
+                    "user_id": user_id,
+                    "doctor": doctor,
+                    "date": date_str,
+                    "time": canonical_time,
+                    "expires_at": expires_at,
+                    "expires_at_iso": expires_iso,
+                }
+                for rel in released_events:
+                    self.publish(rel)
+                self.publish(
+                    {
+                        "event": "slot_held",
+                        "doctor": doctor,
+                        "date": date_str,
+                        "time": canonical_time,
+                        "expires_at_iso": expires_iso,
+                    }
+                )
+                return ret
+            except ConflictError:
+                raise
+            except Exception as exc:
+                logger.warning("Shared acquire_hold failed (%s); falling back to local.", type(exc).__name__)
 
         with self._lock:
             self._prune_expired_locked(now_ts)
@@ -139,29 +400,30 @@ class AppointmentRealtimeHub:
                     error_code="SLOT_HELD",
                 )
 
-            # Release any previous holds by this user so one user holds one slot at a time
-            for key in list(self._holds.keys()):
-                if self._holds[key]["user_id"] == user_id and key != target_key:
-                    self._holds.pop(key, None)
-                    released_events.append(
-                        {
-                            "event": "slot_released",
-                            "doctor": key[0],
-                            "date": key[1],
-                            "time": key[2],
-                        }
-                    )
+            user_keys = self._holds_by_user.get(user_id)
+            if user_keys:
+                for key in list(user_keys):
+                    if key != target_key:
+                        self._remove_hold_locked(key)
+                        released_events.append(
+                            {
+                                "event": "slot_released",
+                                "doctor": key[0],
+                                "date": key[1],
+                                "time": key[2],
+                            }
+                        )
 
             hold_doc = {
-                "hold_id": uuid.uuid4().hex[:12],
+                "hold_id": hold_id,
                 "user_id": user_id,
                 "doctor": doctor,
                 "date": date_str,
                 "time": canonical_time,
                 "expires_at": expires_at,
-                "expires_at_iso": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
+                "expires_at_iso": expires_iso,
             }
-            self._holds[target_key] = hold_doc
+            self._index_hold_locked(target_key, hold_doc)
 
         for rel in released_events:
             self.publish(rel)
@@ -186,18 +448,48 @@ class AppointmentRealtimeHub:
         silent: bool = False,
     ) -> int:
         released_keys: list[tuple[str, str, str]] = []
+        if self._is_real_mongo_collection(slot_holds_collection):
+            try:
+                query: dict[str, Any] = {"user_id": user_id}
+                if doctor is not None:
+                    query["doctor"] = doctor
+                if date_str is not None:
+                    query["date"] = date_str
+                if canonical_time is not None:
+                    query["slot_time"] = canonical_time
+                existing = list(
+                    slot_holds_collection.find(query, {"_id": 0, "doctor": 1, "date": 1, "slot_time": 1})
+                )
+                if existing:
+                    slot_holds_collection.delete_many(query)
+                    for doc in existing:
+                        released_keys.append((doc["doctor"], doc["date"], doc["slot_time"]))
+                if not silent:
+                    for key in released_keys:
+                        self.publish(
+                            {
+                                "event": "slot_released",
+                                "doctor": key[0],
+                                "date": key[1],
+                                "time": key[2],
+                            }
+                        )
+                return len(released_keys)
+            except Exception as exc:
+                logger.debug("Shared release_user_holds failed (%s); falling back to local.", type(exc).__name__)
+
         with self._lock:
-            for key, hold in list(self._holds.items()):
-                if hold["user_id"] != user_id:
-                    continue
-                if doctor is not None and key[0] != doctor:
-                    continue
-                if date_str is not None and key[1] != date_str:
-                    continue
-                if canonical_time is not None and key[2] != canonical_time:
-                    continue
-                self._holds.pop(key, None)
-                released_keys.append(key)
+            user_keys = self._holds_by_user.get(user_id)
+            if user_keys:
+                for key in list(user_keys):
+                    if doctor is not None and key[0] != doctor:
+                        continue
+                    if date_str is not None and key[1] != date_str:
+                        continue
+                    if canonical_time is not None and key[2] != canonical_time:
+                        continue
+                    if self._remove_hold_locked(key) is not None:
+                        released_keys.append(key)
 
         if not silent:
             for key in released_keys:
@@ -223,12 +515,7 @@ class AppointmentRealtimeHub:
         with self._lock:
             self._subscribers.discard(entry)
 
-    def publish(self, payload: dict[str, Any]) -> None:
-        enriched = {
-            **payload,
-            "server_time": datetime.now(timezone.utc).isoformat(),
-        }
-        serialized = json.dumps(enriched)
+    def publish_local(self, serialized: str) -> None:
         with self._lock:
             subscribers = list(self._subscribers)
 
@@ -252,6 +539,39 @@ class AppointmentRealtimeHub:
             except RuntimeError:
                 self.unsubscribe((loop, queue))
 
+    def publish(self, payload: dict[str, Any]) -> None:
+        now_dt = datetime.now(timezone.utc)
+        enriched = {
+            **payload,
+            "server_time": now_dt.isoformat(),
+            "origin_instance": get_instance_id(),
+        }
+        serialized = json.dumps(enriched)
+        self.publish_local(serialized)
+
+        # Cross-instance event fan-out via Redis pub/sub when available
+        client = get_redis_client()
+        if client is not None:
+            try:
+                client.publish("medicare:appointments:events", serialized)
+                return
+            except Exception as exc:
+                mark_redis_failure(exc)
+
+        # Shared MongoDB event log fallback (auto-expires after 5 minutes)
+        if self._is_real_mongo_collection(slot_events_collection):
+            try:
+                slot_events_collection.insert_one(
+                    {
+                        "seq_ts": now_dt.timestamp(),
+                        "origin_instance": get_instance_id(),
+                        "payload": serialized,
+                        "expires_at": now_dt + timedelta(minutes=5),
+                    }
+                )
+            except Exception:
+                pass
+
 
 realtime_hub = AppointmentRealtimeHub()
 
@@ -259,21 +579,24 @@ realtime_hub = AppointmentRealtimeHub()
 def _doctor_slot_schedule(doc: dict[str, Any]) -> list[str]:
     raw_slots = doc.get("slots")
     if isinstance(raw_slots, list) and raw_slots:
-        normalized: list[str] = []
+        seen: set[str] = set()
         for s in raw_slots:
             try:
-                norm = normalize_slot_time(str(s))
-                if norm not in normalized:
-                    normalized.append(norm)
+                seen.add(normalize_slot_time(str(s)))
             except ValidationError:
                 continue
-        if normalized:
-            return sorted(normalized)
+        if seen:
+            return sorted(seen)
     return list(DEFAULT_DAILY_SLOTS)
 
 
 def _booked_slot_times(doctor_name: str, date_str: str) -> set[str]:
-    docs = list(appointments_collection.find({"doctor": doctor_name, "date": date_str}))
+    docs = list(
+        appointments_collection.find(
+            {"doctor": doctor_name, "date": date_str, "status": {"$ne": "cancelled"}},
+            {"_id": 0, "slot_time": 1, "time": 1, "status": 1},
+        )
+    )
     booked: set[str] = set()
     for doc in docs:
         if str(doc.get("status", "scheduled")).lower() == "cancelled":
@@ -286,6 +609,43 @@ def _booked_slot_times(doctor_name: str, date_str: str) -> set[str]:
         except ValidationError:
             booked.add(raw_time)
     return booked
+
+
+def _batch_booked_slot_times(
+    doctor_names: list[str],
+    date_window: list[str],
+) -> dict[tuple[str, str], set[str]]:
+    """Load booked slots across all doctors and dates in a single projected query."""
+    if not doctor_names or not date_window:
+        return {}
+    docs = appointments_collection.find(
+        {
+            "doctor": {"$in": doctor_names},
+            "date": {"$in": date_window},
+            "status": {"$ne": "cancelled"},
+        },
+        {"_id": 0, "doctor": 1, "date": 1, "slot_time": 1, "time": 1, "status": 1},
+    )
+    booked_map: dict[tuple[str, str], set[str]] = {}
+    for doc in docs:
+        if str(doc.get("status", "scheduled")).lower() == "cancelled":
+            continue
+        raw_time = str(doc.get("slot_time") or doc.get("time") or "").strip()
+        if not raw_time:
+            continue
+        d_name = str(doc.get("doctor") or "")
+        d_date = str(doc.get("date") or "")[:10]
+        if not d_name or not d_date:
+            continue
+        bucket = booked_map.get((d_name, d_date))
+        if bucket is None:
+            bucket = set()
+            booked_map[(d_name, d_date)] = bucket
+        try:
+            bucket.add(normalize_slot_time(raw_time))
+        except ValidationError:
+            bucket.add(raw_time)
+    return booked_map
 
 
 def _is_slot_in_past(date_obj: dt_date, canonical_time: str, now_local: datetime) -> bool:
@@ -352,8 +712,11 @@ def _compute_doctor_live_summary(
     *,
     tz_offset: int | None = None,
     user_id: str | None = None,
+    now_local: datetime | None = None,
+    booked_map: dict[tuple[str, str], set[str]] | None = None,
 ) -> dict[str, Any]:
-    now_local = _local_now(tz_offset)
+    if now_local is None:
+        now_local = _local_now(tz_offset)
     today_date = now_local.date()
     schedule = _doctor_slot_schedule(doc)
     doctor_name = doc.get("name", "")
@@ -364,7 +727,10 @@ def _compute_doctor_live_summary(
     for offset in range(7):
         check_date = today_date + timedelta(days=offset)
         date_str = check_date.isoformat()
-        booked = _booked_slot_times(doctor_name, date_str)
+        if booked_map is not None:
+            booked = booked_map.get((doctor_name, date_str), set())
+        else:
+            booked = _booked_slot_times(doctor_name, date_str)
         holds = realtime_hub.active_holds_for(doctor_name, date_str)
 
         for slot_time in schedule:
@@ -420,8 +786,21 @@ def _compute_doctor_live_summary(
 
 def get_doctors(tz_offset: int | None = None, user_id: str | None = None) -> list[dict[str, Any]]:
     raw_doctors = list(doctors_collection.find({}, {"_id": 0}))
+    if not raw_doctors:
+        return []
+    now_local = _local_now(tz_offset)
+    today_date = now_local.date()
+    doctor_names = [str(doc.get("name") or "") for doc in raw_doctors if doc.get("name")]
+    date_window = [(today_date + timedelta(days=offset)).isoformat() for offset in range(7)]
+    booked_map = _batch_booked_slot_times(doctor_names, date_window)
     return [
-        _compute_doctor_live_summary(doc, tz_offset=tz_offset, user_id=user_id)
+        _compute_doctor_live_summary(
+            doc,
+            tz_offset=tz_offset,
+            user_id=user_id,
+            now_local=now_local,
+            booked_map=booked_map,
+        )
         for doc in raw_doctors
     ]
 
@@ -574,7 +953,12 @@ def reschedule_appointment(
         old_canonical_time = ""
 
     # Check conflicts excluding the appointment being rescheduled
-    docs = list(appointments_collection.find({"doctor": doctor_name, "date": clean_date}))
+    docs = list(
+        appointments_collection.find(
+            {"doctor": doctor_name, "date": clean_date, "status": {"$ne": "cancelled"}},
+            {"_id": 1, "slot_time": 1, "time": 1, "status": 1},
+        )
+    )
     for doc in docs:
         if str(doc.get("_id")) == appointment_id:
             continue

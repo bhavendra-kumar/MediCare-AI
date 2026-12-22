@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Activity,
   AlertCircle,
@@ -159,7 +159,7 @@ export function IndicatorList({
 }
 
 export function AnalysisContent({ text }: { text: string }) {
-  const groups = parseReportAnalysis(text);
+  const groups = useMemo(() => parseReportAnalysis(text), [text]);
 
   if (groups.length === 0) {
     return (

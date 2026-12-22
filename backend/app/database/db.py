@@ -1,7 +1,14 @@
+import gridfs
 from pymongo import MongoClient
 from pymongo.errors import ConfigurationError
 
-from app.config.settings import get_mongo_db_name, get_mongo_uri, is_production
+from app.config.settings import (
+    get_mongo_db_name,
+    get_mongo_max_pool_size,
+    get_mongo_min_pool_size,
+    get_mongo_uri,
+    is_production,
+)
 from app.utils.logging_config import get_logger
 
 logger = get_logger("database")
@@ -11,6 +18,21 @@ LOCAL_FALLBACK_MONGO_URI = "mongodb://127.0.0.1:27017"
 
 def _is_placeholder_uri(uri: str) -> bool:
     return not uri or "<" in uri or ">" in uri
+
+
+def _build_mongo_client(uri: str) -> MongoClient:
+    return MongoClient(
+        uri,
+        maxPoolSize=get_mongo_max_pool_size(),
+        minPoolSize=get_mongo_min_pool_size(),
+        maxIdleTimeMS=45000,
+        serverSelectionTimeoutMS=5000,
+        connectTimeoutMS=5000,
+        socketTimeoutMS=15000,
+        retryWrites=True,
+        retryReads=True,
+        appName="medicare-ai",
+    )
 
 
 _mongo_uri = get_mongo_uri()
@@ -25,12 +47,7 @@ if _is_placeholder_uri(_mongo_uri):
         _mongo_uri = LOCAL_FALLBACK_MONGO_URI
 
 try:
-    client = MongoClient(
-        _mongo_uri,
-        serverSelectionTimeoutMS=10000,
-        connectTimeoutMS=10000,
-        socketTimeoutMS=15000,
-    )
+    client = _build_mongo_client(_mongo_uri)
 except ConfigurationError as exc:
     if is_production():
         raise
@@ -39,14 +56,10 @@ except ConfigurationError as exc:
         type(exc).__name__,
         LOCAL_FALLBACK_MONGO_URI,
     )
-    client = MongoClient(
-        LOCAL_FALLBACK_MONGO_URI,
-        serverSelectionTimeoutMS=10000,
-        connectTimeoutMS=10000,
-        socketTimeoutMS=15000,
-    )
+    client = _build_mongo_client(LOCAL_FALLBACK_MONGO_URI)
 
 db = client[get_mongo_db_name()]
+gridfs_bucket = gridfs.GridFSBucket(db, bucket_name="private_files")
 
 # ------------------------
 # COLLECTIONS
@@ -60,6 +73,16 @@ notifications_collection = db["notifications"]
 health_scores_collection = db["health_scores"]
 doctors_collection = db["doctors"]
 otp_collection = db["otp_codes"]
+report_jobs_collection = db["report_jobs"]
+
+# Shared multi-instance coordination collections
+rate_limits_collection = db["rate_limits"]
+ai_leases_collection = db["ai_capacity_leases"]
+ai_rate_windows_collection = db["ai_rate_windows"]
+ai_model_cooldowns_collection = db["ai_model_cooldowns"]
+slot_holds_collection = db["slot_holds"]
+slot_events_collection = db["slot_events"]
+worker_heartbeats_collection = db["worker_heartbeats"]
 
 
 def check_db_health() -> bool:
@@ -70,3 +93,11 @@ def check_db_health() -> bool:
     except Exception as exc:
         logger.error("MongoDB health check failed: %s", type(exc).__name__)
         return False
+
+
+def close_db_client() -> None:
+    """Close pooled MongoDB connections gracefully on process shutdown."""
+    try:
+        client.close()
+    except Exception:
+        pass

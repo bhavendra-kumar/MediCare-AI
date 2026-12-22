@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,9 +27,11 @@ from app.services import (  # noqa: E402
     health_insights_service,
     notification_history_service,
     report_history_service,
+    report_job_service,
     skin_history_service,
 )
 from app.routes import auth as auth_routes  # noqa: E402
+from app.utils import language_utils  # noqa: E402
 from app.utils.exceptions import AIServiceError  # noqa: E402
 from app.utils.file_validation import validate_upload_bytes  # noqa: E402
 from app.utils.rate_limiter import rate_limiter  # noqa: E402
@@ -76,7 +79,13 @@ class FakeCollection:
 
     def _matches(self, doc: dict, query: dict) -> bool:
         for k, v in query.items():
-            if doc.get(k) != v:
+            actual = doc.get(k)
+            if isinstance(v, dict):
+                if "$in" in v and actual not in v["$in"]:
+                    return False
+                if "$ne" in v and actual == v["$ne"]:
+                    return False
+            elif actual != v:
                 return False
         return True
 
@@ -149,11 +158,12 @@ def _make_png_bytes() -> bytes:
 class MediCareBackendTests(unittest.TestCase):
     def setUp(self):
         rate_limiter.reset()
-        with appointment_service.realtime_hub._lock:
-            appointment_service.realtime_hub._holds.clear()
+        appointment_service.realtime_hub.clear_holds()
+        language_utils._USER_LANG_CACHE.clear()
         self.users = FakeCollection()
         self.otps = FakeCollection()
         self.reports = FakeCollection()
+        self.report_jobs = FakeCollection()
         self.skin = FakeCollection()
         self.appointments = FakeCollection()
         self.doctors = FakeCollection()
@@ -166,6 +176,7 @@ class MediCareBackendTests(unittest.TestCase):
             patch.object(auth_routes, "users_collection", self.users),
             patch.object(auth_routes, "otp_collection", self.otps),
             patch.object(report_history_service, "reports_collection", self.reports),
+            patch.object(report_job_service, "report_jobs_collection", self.report_jobs),
             patch.object(skin_history_service, "skin_collection", self.skin),
             patch.object(appointment_service, "appointments_collection", self.appointments),
             patch.object(appointment_service, "doctors_collection", self.doctors),
@@ -245,6 +256,69 @@ class MediCareBackendTests(unittest.TestCase):
         self.assertEqual(login_res.status_code, 200)
         self.assertTrue(login_res.json()["success"])
 
+    def test_firebase_google_auth_signup_login_linking_and_validation(self):
+        from app.utils import firebase_auth
+
+        # Unconfigured FIREBASE_PROJECT_ID returns 503 instead of crashing
+        with patch.object(firebase_auth, "get_firebase_project_id", return_value=""):
+            unconf = self.client.post("/auth/firebase", json={"id_token": "dummy-token"})
+            self.assertEqual(unconf.status_code, 503)
+            self.assertFalse(unconf.json()["success"])
+
+        # Unverified Google email is rejected with 401
+        with patch.object(firebase_auth, "get_firebase_project_id", return_value="medicare-test"), \
+             patch.object(
+                 firebase_auth.google_id_token,
+                 "verify_firebase_token",
+                 return_value={"sub": "uid-1", "email": "unverified@example.com", "email_verified": False},
+             ):
+            unver = self.client.post("/auth/firebase", json={"id_token": "unverified-token"})
+            self.assertEqual(unver.status_code, 401)
+
+        # First-time Google sign-in creates user and returns backend JWT
+        claims = {
+            "sub": "google-uid-123",
+            "email": "GoogleUser@Example.com",
+            "email_verified": True,
+            "name": "Google Patient",
+            "picture": "https://example.com/avatar.png",
+        }
+        with patch.object(firebase_auth, "get_firebase_project_id", return_value="medicare-test"), \
+             patch.object(firebase_auth.google_id_token, "verify_firebase_token", return_value=claims):
+            first_res = self.client.post("/auth/firebase", json={"id_token": "valid-firebase-token"})
+        self.assertEqual(first_res.status_code, 200)
+        body1 = first_res.json()
+        self.assertTrue(body1["success"])
+        self.assertTrue(body1["is_new_user"])
+        self.assertEqual(body1["user"]["email"], "googleuser@example.com")
+        self.assertEqual(body1["user"]["name"], "Google Patient")
+        self.assertEqual(body1["user"]["avatar"], "https://example.com/avatar.png")
+
+        # Returned JWT accesses protected endpoints
+        prof_res = self.client.get(
+            "/auth/profile",
+            headers={"Authorization": f"Bearer {body1['token']}"},
+        )
+        self.assertEqual(prof_res.status_code, 200)
+        self.assertEqual(prof_res.json()["user"]["email"], "googleuser@example.com")
+
+        # Password login on Google-only account returns a clear message without crashing
+        pwd_res = self.client.post(
+            "/auth/login",
+            json={"email": "googleuser@example.com", "password": "SomePassword1!"},
+        )
+        self.assertEqual(pwd_res.status_code, 200)
+        self.assertFalse(pwd_res.json()["success"])
+        self.assertIn("Google", pwd_res.json()["message"])
+
+        # Second Google sign-in reuses existing account (is_new_user=False)
+        with patch.object(firebase_auth, "get_firebase_project_id", return_value="medicare-test"), \
+             patch.object(firebase_auth.google_id_token, "verify_firebase_token", return_value=claims):
+            second_res = self.client.post("/auth/firebase", json={"id_token": "valid-firebase-token"})
+        self.assertEqual(second_res.status_code, 200)
+        self.assertFalse(second_res.json()["is_new_user"])
+        self.assertEqual(second_res.json()["user"]["id"], body1["user"]["id"])
+
     def test_ai_chat_requires_auth_and_does_not_fake_success_on_failure(self):
         unauth = self.client.post("/ai/chat", json={"message": "Hello"})
         self.assertEqual(unauth.status_code, 401)
@@ -274,6 +348,29 @@ class MediCareBackendTests(unittest.TestCase):
         # Verify user isolation: saved under JWT email, not attacker@example.com
         self.assertEqual(len(self.conversations.docs), 1)
         self.assertEqual(self.conversations.docs[0]["user_id"], "alice@example.com")
+
+    def test_ai_chat_uses_medium_thinking_and_empathy_typo_prompt_rules(self):
+        token = self._signup_and_token(email="empathy@example.com")
+        captured = {}
+
+        def fake_gen(prompt, **kwargs):
+            captured["prompt"] = prompt
+            captured["sys"] = kwargs.get("system_instruction", "")
+            captured["thinking_level"] = kwargs.get("thinking_level")
+            return "I am sorry to hear you are not feeling well. It sounds like you may be asking about fever symptoms."
+
+        with patch.object(gemini_service, "generate_text", side_effect=fake_gen):
+            res = self.client.post(
+                "/ai/chat",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"message": "fewer symtoms"},
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(captured.get("thinking_level"), "medium")
+        self.assertIn("genuine empathy", captured["sys"])
+        self.assertIn("fever symptoms", captured["sys"])
+        self.assertIn("fewer symtoms", captured["prompt"])
 
     def test_file_validation_rejects_fake_pdf_and_corrupted_image(self):
         with self.assertRaises(Exception):
@@ -371,11 +468,12 @@ class MediCareBackendTests(unittest.TestCase):
         self.assertEqual(skin_res.status_code, 200)
         self.assertEqual(skin_res.json()["analysis"]["severity"], "Low")
 
-        # Book appointment
+        # Book appointment (use a future date so the test never expires with calendar time)
+        future_date = (date.today() + timedelta(days=5)).isoformat()
         apt_res = self.client.post(
             "/appointments/book",
             headers={"Authorization": f"Bearer {token}"},
-            json={"doctor": "Dr. Sarah Johnson", "date": "2026-12-20", "time": "10:00 AM"},
+            json={"doctor": "Dr. Sarah Johnson", "date": future_date, "time": "10:00 AM"},
         )
         self.assertEqual(apt_res.status_code, 200)
 
@@ -785,6 +883,207 @@ class MediCareBackendTests(unittest.TestCase):
         )
         slots_map2 = {s["time"]: s for s in slots_freed.json()["data"]["slots"]}
         self.assertEqual(slots_map2["14:00"]["status"], "available")
+
+    def test_async_report_jobs_deduplication_isolation_and_single_item_lookup(self):
+        import time
+        from app.services.report_analysis_service import LabMeasurement, ReportAnalysisStructured
+
+        token_a = self._signup_and_token(email="asynca@example.com")
+        token_b = self._signup_and_token(email="asyncb@example.com")
+
+        mock_structured = ReportAnalysisStructured(
+            summary="Hemoglobin is slightly low; WBC is normal.",
+            simple_explanation="Red blood cell marker is below the lab range.",
+            measurements=[
+                LabMeasurement(
+                    test_name="Hemoglobin",
+                    measured_value="10.8",
+                    unit="g/dL",
+                    reference_range="13.5 - 17.5 g/dL",
+                    status="Low",
+                    category="red_attention",
+                )
+            ],
+            disclaimer="Informational only.",
+        )
+
+        img_bytes = _make_png_bytes()
+        with patch("app.services.report_job_service.extract_text_from_image_bytes", return_value="Hemoglobin: 10.8 g/dL (Ref: 13.5 - 17.5 g/dL)"), \
+             patch("app.services.report_job_service.analyze_medical_report_structured", return_value=mock_structured), \
+             patch("app.services.report_job_service.store_private_file", return_value=("reports/a/test.png", None)):
+            submit_res = self.client.post(
+                "/reports/analyze-async",
+                headers={"Authorization": f"Bearer {token_a}"},
+                files={"file": ("lab_async.png", img_bytes, "image/png")},
+            )
+            self.assertEqual(submit_res.status_code, 202)
+            job_id = submit_res.json()["job_id"]
+
+            # Poll until completed
+            final_job = None
+            for _ in range(30):
+                poll_res = self.client.get(
+                    f"/reports/jobs/{job_id}",
+                    headers={"Authorization": f"Bearer {token_a}"},
+                )
+                self.assertEqual(poll_res.status_code, 200)
+                final_job = poll_res.json()["data"]
+                if final_job["status"] in {"completed", "failed"}:
+                    break
+                time.sleep(0.05)
+
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "completed")
+            self.assertTrue(final_job["result"]["id"])
+
+        # Cross-user job isolation: user B cannot access user A's job
+        other_poll = self.client.get(
+            f"/reports/jobs/{job_id}",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
+        self.assertEqual(other_poll.status_code, 404)
+
+        # Identical re-upload is deduplicated immediately without re-running OCR/Gemini
+        with patch("app.services.report_job_service.extract_text_from_image_bytes", side_effect=AssertionError("OCR should be skipped")), \
+             patch("app.services.report_job_service.analyze_medical_report_structured", side_effect=AssertionError("LLM should be skipped")):
+            dedup_res = self.client.post(
+                "/reports/analyze-async",
+                headers={"Authorization": f"Bearer {token_a}"},
+                files={"file": ("lab_async.png", img_bytes, "image/png")},
+            )
+        self.assertEqual(dedup_res.status_code, 202)
+        self.assertTrue(dedup_res.json()["deduplicated"])
+        self.assertEqual(dedup_res.json()["status"], "completed")
+
+        # Single item lookup + summary_only history projection
+        item_res = self.client.get(
+            "/reports/item/lab_async.png",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        self.assertEqual(item_res.status_code, 200)
+        self.assertEqual(item_res.json()["data"]["filename"], "lab_async.png")
+        self.assertIn("Hemoglobin", item_res.json()["data"]["analysis"])
+
+        summary_res = self.client.get(
+            "/reports/history?page=1&limit=10&summary_only=true",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        self.assertEqual(summary_res.status_code, 200)
+        self.assertEqual(len(summary_res.json()["data"]), 1)
+
+    def test_deterministic_reference_range_ocr_validation_and_multipage_pdf_order(self):
+        from app.services.pdf_service import extract_pdf_text_from_bytes
+        from app.services.report_analysis_service import (
+            LabMeasurement,
+            ReportAnalysisStructured,
+            _enforce_color_categorization,
+        )
+
+        # Misclassified Low/High/Normal values get corrected deterministically; OCR corruption goes to yellow_review
+        raw_struct = ReportAnalysisStructured(
+            summary="Summary",
+            simple_explanation="Simple",
+            measurements=[
+                LabMeasurement(
+                    test_name="Hemoglobin",
+                    measured_value="10.8",
+                    unit="g/dL",
+                    reference_range="13.5 - 17.5 g/dL",
+                    status="Normal",  # wrong LLM status -> must become Low / red_attention
+                ),
+                LabMeasurement(
+                    test_name="LDL Cholesterol",
+                    measured_value="158",
+                    unit="mg/dL",
+                    reference_range="<100 mg/dL",
+                    status="Normal",  # wrong LLM status -> must become High / red_attention
+                ),
+                LabMeasurement(
+                    test_name="WBC",
+                    measured_value="7.4",
+                    unit="x10^3/uL",
+                    reference_range="4.0 - 11.0",
+                    status="Normal",
+                ),
+                LabMeasurement(
+                    test_name="Platelets",
+                    measured_value="12.3.4",  # OCR corruption -> must go to yellow_review
+                    unit="x10^3/uL",
+                    reference_range="150 - 450",
+                    status="Normal",
+                ),
+            ],
+            disclaimer="Disclaimer",
+        )
+        enforced = _enforce_color_categorization(raw_struct, "en")
+        by_name = {m.test_name: m for m in enforced.measurements}
+        self.assertEqual(by_name["Hemoglobin"].status, "Low")
+        self.assertEqual(by_name["Hemoglobin"].category, "red_attention")
+        self.assertEqual(by_name["LDL Cholesterol"].status, "High")
+        self.assertEqual(by_name["LDL Cholesterol"].category, "red_attention")
+        self.assertEqual(by_name["WBC"].category, "green_normal")
+        self.assertEqual(by_name["Platelets"].category, "yellow_review")
+        self.assertEqual(by_name["Platelets"].status, "Indeterminate")
+
+        # Multi-page PDF preserves page order
+        import fitz
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "Page One Header: Hemoglobin 10.8 g/dL (Ref 13.5-17.5)")
+        p2 = doc.new_page()
+        p2.insert_text((72, 72), "Page Two Header: Vitamin D 21 ng/mL (Ref 30-100)")
+        pdf_bytes = doc.tobytes()
+        doc.close()
+        extracted = extract_pdf_text_from_bytes(pdf_bytes)
+        self.assertIn("[Page 1]", extracted)
+        self.assertIn("[Page 2]", extracted)
+        self.assertLess(extracted.index("[Page 1]"), extracted.index("[Page 2]"))
+
+    def test_dashboard_overview_observability_headers_and_zero_extra_llm_lang_call(self):
+        token = self._signup_and_token(email="dashperf@example.com")
+        self.reports.insert_one({
+            "user_id": "dashperf@example.com",
+            "filename": "cbc.pdf",
+            "created_at": "2026-12-14T10:00:00Z",
+            "structured_analysis": {
+                "abnormal_count": 1,
+                "abnormal_findings": ["Hemoglobin: 10.8 g/dL (Low)"],
+                "measurements": [{"test_name": "Hemoglobin", "status": "Low"}],
+            },
+        })
+
+        ov_res = self.client.get(
+            "/dashboard/overview",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(ov_res.status_code, 200)
+        self.assertIn("X-Process-Time-Ms", ov_res.headers)
+        self.assertIn("Server-Timing", ov_res.headers)
+        data = ov_res.json()["data"]
+        self.assertEqual(data["summary"]["reports_count"], 1)
+        self.assertEqual(len(data["recent_reports"]), 1)
+        self.assertTrue(data["insights"]["recommendations"])
+
+        health_res = self.client.get("/health?details=true")
+        self.assertEqual(health_res.status_code, 200)
+        self.assertIn("metrics", health_res.json())
+
+        # English clinical phrase skips LLM language detection fallback
+        with patch.object(gemini_service, "get_reports", return_value=[]), \
+             patch.object(gemini_service, "get_recent_conversations", return_value=[]), \
+             patch.object(gemini_service, "save_conversation", return_value=None), \
+             patch.object(gemini_service, "detect_language_with_llm", side_effect=AssertionError("Should not call LLM detector")), \
+             patch.object(gemini_service, "generate_text", return_value="I am sorry to hear you have a mild fever."):
+            chat_res = gemini_service.analyze_chat_message("dashperf@example.com", "mild fever symptoms")
+            self.assertEqual(chat_res["language"], "en")
+
+        # APIConnectionError classifies as transient and task_type="chat" routes fast models first
+        class APIConnectionError(Exception):
+            pass
+
+        self.assertEqual(gemini_service._classify_error(APIConnectionError("")), "transient")
+        fast_chain = gemini_service.get_model_chain(task_type="chat")
+        self.assertEqual(fast_chain[0], "gemini-3.5-flash-lite")
 
 
 if __name__ == "__main__":

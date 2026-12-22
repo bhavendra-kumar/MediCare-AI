@@ -1,4 +1,4 @@
-from app.utils.language_utils import normalize_language
+from app.utils.language_utils import SUPPORTED_LANGUAGES, normalize_language
 
 EMERGENCY_KEYWORDS = {
     "en": [
@@ -39,19 +39,34 @@ HIGH_RISK_WORDS = [
     "తీవ్రమైన జ్వరం", "కడుపు నొప్పి",
 ]
 
+# Precompute immutable per-language tuples at module import so checks avoid
+# per-call set unions and leverage CPython's C-level substring search (faster
+# than Unicode re.IGNORECASE alternation on non-ASCII Indic text).
+_EMERGENCY_KEYWORDS_BY_LANG: dict[str, tuple[str, ...]] = {
+    code: tuple(dict.fromkeys((*EMERGENCY_KEYWORDS.get("en", ()), *EMERGENCY_KEYWORDS.get(code, ()))))
+    for code in SUPPORTED_LANGUAGES
+}
+_HIGH_RISK_WORDS_TUPLE: tuple[str, ...] = tuple(HIGH_RISK_WORDS)
+
 
 def detect_emergency(message: str, lang: str = "en") -> bool:
-    lowered = (message or "").lower()
+    if not message:
+        return False
+    lowered = message.lower()
     code = normalize_language(lang)
-    keywords = set(EMERGENCY_KEYWORDS.get("en", [])) | set(EMERGENCY_KEYWORDS.get(code, []))
+    keywords = _EMERGENCY_KEYWORDS_BY_LANG.get(code, _EMERGENCY_KEYWORDS_BY_LANG["en"])
     return any(keyword in lowered for keyword in keywords)
 
 
 def classify_risk(message: str, lang: str = "en") -> str:
-    if detect_emergency(message, lang):
+    if not message:
+        return "low"
+    lowered = message.lower()
+    code = normalize_language(lang)
+    keywords = _EMERGENCY_KEYWORDS_BY_LANG.get(code, _EMERGENCY_KEYWORDS_BY_LANG["en"])
+    if any(keyword in lowered for keyword in keywords):
         return "emergency"
-    lowered = (message or "").lower()
-    if any(word in lowered for word in HIGH_RISK_WORDS):
+    if any(word in lowered for word in _HIGH_RISK_WORDS_TUPLE):
         return "high"
     return "low"
 

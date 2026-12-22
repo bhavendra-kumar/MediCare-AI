@@ -27,7 +27,10 @@ def save_conversation(
 
 def get_recent_conversations(user_id: str, limit: int = 6) -> list[dict]:
     cursor = (
-        conversations_collection.find({"user_id": user_id})
+        conversations_collection.find(
+            {"user_id": user_id},
+            {"_id": 0, "user_message": 1, "ai_response": 1, "language": 1},
+        )
         .sort("_id", -1)
         .limit(limit)
     )
@@ -38,7 +41,11 @@ def get_recent_conversations(user_id: str, limit: int = 6) -> list[dict]:
 
 def get_last_conversation_language(user_id: str) -> Optional[str]:
     """Return the response language of the most recent conversation turn, if any."""
-    cursor = conversations_collection.find({"user_id": user_id}).sort("_id", -1).limit(5)
+    cursor = (
+        conversations_collection.find({"user_id": user_id}, {"_id": 0, "language": 1})
+        .sort("_id", -1)
+        .limit(3)
+    )
     for doc in cursor:
         if doc.get("language"):
             return str(doc["language"])

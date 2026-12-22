@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useRef, useEffect } from "react";
+import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -49,6 +49,7 @@ type ScanPhase = "idle" | "scanning" | "done";
 function ScanModal({
   filename,
   phase,
+  progressStep,
   analysis,
   fileUrl,
   onClose,
@@ -56,6 +57,7 @@ function ScanModal({
 }: {
   filename: string;
   phase: ScanPhase;
+  progressStep: string;
   analysis: string;
   fileUrl: string;
   onClose: () => void;
@@ -65,6 +67,10 @@ function ScanModal({
   const indicators = !isScanning
     ? extractIndicatorsFromAnalysis(analysis)
     : [];
+  const stepOrder = ["queued", "extracting_text", "analyzing_ai", "saving", "completed"];
+  const currentIdx = Math.max(0, stepOrder.indexOf(progressStep));
+  const uploadDone = currentIdx >= 1;
+  const ocrDone = currentIdx >= 2;
 
   return (
     <div
@@ -94,15 +100,29 @@ function ScanModal({
 
             <div className="dashboard-inner-box w-full space-y-2.5 text-left p-4">
               <div className="flex items-center gap-2.5 text-xs font-medium text-[#64748B] dark:text-slate-300">
-                <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
+                {uploadDone ? (
+                  <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
+                ) : (
+                  <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
+                )}
                 Uploading document securely
               </div>
               <div className="flex items-center gap-2.5 text-xs font-medium text-[#64748B] dark:text-slate-300">
-                <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
+                {ocrDone ? (
+                  <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
+                ) : uploadDone ? (
+                  <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
+                ) : (
+                  <Clock className="h-4 w-4 text-slate-400 shrink-0" />
+                )}
                 Extracting clinical text via OCR
               </div>
               <div className="flex items-center gap-2.5 text-xs font-medium text-[#111827] dark:text-slate-100">
-                <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
+                {ocrDone ? (
+                  <span className="h-4 w-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
+                ) : (
+                  <Clock className="h-4 w-4 text-slate-400 shrink-0" />
+                )}
                 Structuring findings &amp; plain-language summary...
               </div>
             </div>
@@ -175,7 +195,7 @@ function ScanModal({
   );
 }
 
-function ReportRow({
+const ReportRow = React.memo(function ReportRow({
   report,
   onDelete,
 }: {
@@ -183,8 +203,18 @@ function ReportRow({
   onDelete: (filename: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const indicators = extractIndicatorsFromAnalysis(report.analysis);
-  const flaggedCount = indicators.filter((i) => i.status === "abnormal").length;
+  const indicators = useMemo(
+    () => extractIndicatorsFromAnalysis(report.analysis),
+    [report.analysis]
+  );
+  const flaggedCount = useMemo(
+    () => indicators.filter((i) => i.status === "abnormal").length,
+    [indicators]
+  );
+  const previewText = useMemo(
+    () => stripMarkdownPreview(report.analysis),
+    [report.analysis]
+  );
 
   return (
     <Card className="overflow-hidden transition-colors hover:border-slate-300 dark:hover:border-slate-700">
@@ -214,7 +244,7 @@ function ReportRow({
             </div>
             {!expanded && (
               <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 line-clamp-1">
-                {stripMarkdownPreview(report.analysis)}
+                {previewText}
               </p>
             )}
           </div>
@@ -289,7 +319,7 @@ function ReportRow({
       )}
     </Card>
   );
-}
+});
 
 export function ReportsList() {
   const router = useRouter();
@@ -297,6 +327,7 @@ export function ReportsList() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [scanPhase, setScanPhase] = useState<ScanPhase>("idle");
+  const [scanProgressStep, setScanProgressStep] = useState<string>("queued");
   const [scanFilename, setScanFilename] = useState("");
   const [scanAnalysis, setScanAnalysis] = useState("");
   const [scanFileUrl, setScanFileUrl] = useState("");
@@ -304,6 +335,15 @@ export function ReportsList() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeJobPollRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (activeJobPollRef.current !== null) {
+        window.clearTimeout(activeJobPollRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const fetchHistory = async () => {
@@ -321,9 +361,9 @@ export function ReportsList() {
     fetchHistory();
   }, []);
 
-  const handleDeleteReport = (filename: string) => {
+  const handleDeleteReport = useCallback((filename: string) => {
     setDeleteTarget(filename);
-  };
+  }, []);
 
   const confirmDeleteReport = async () => {
     if (!deleteTarget) return;
@@ -361,36 +401,93 @@ export function ReportsList() {
     }
 
     setScanFilename(file.name);
+    setScanProgressStep("queued");
     setScanAnalysis("");
     setScanFileUrl("");
     setScanPhase("scanning");
+
+    const applyCompletedResult = (resultData: {
+      filename?: string;
+      file_url?: string;
+      analysis?: string;
+      deduplicated?: boolean;
+    }) => {
+      const newReport: ReportRecord = {
+        filename: resultData.filename ?? file.name,
+        file_url: resultData.file_url ?? "",
+        analysis: resultData.analysis ?? "",
+        created_at: new Date().toISOString(),
+      };
+      setReports((prev) => {
+        const filteredPrev = prev.filter((r) => r.filename !== newReport.filename);
+        return [newReport, ...filteredPrev];
+      });
+      setScanFilename(newReport.filename);
+      setScanAnalysis(newReport.analysis);
+      setScanFileUrl(newReport.file_url);
+      setScanProgressStep("completed");
+      setScanPhase("done");
+      toast.success(
+        resultData.deduplicated
+          ? "Loaded existing analysis for this identical report"
+          : "Report analyzed and saved"
+      );
+    };
 
     try {
       const formData = new FormData();
       formData.append("file", file);
 
-      const res = await api.post("/reports/analyze", formData, {
+      const res = await api.post("/reports/analyze-async", formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
 
-      if (res.data?.success) {
-        const newReport: ReportRecord = {
-          filename: res.data.filename ?? file.name,
-          file_url: res.data.file_url ?? "",
-          analysis: res.data.analysis ?? "",
-          created_at: new Date().toISOString(),
-        };
-        setReports((prev) => [newReport, ...prev]);
-        setScanFilename(newReport.filename);
-        setScanAnalysis(newReport.analysis);
-        setScanFileUrl(newReport.file_url);
-        setScanPhase("done");
-        toast.success("Report analyzed and saved");
-      } else {
-        throw new Error(
-          res.data?.message ?? "Analysis failed. Please try again."
-        );
+      if (!res.data?.success) {
+        throw new Error(res.data?.message ?? "Analysis failed. Please try again.");
       }
+
+      if (res.data.status === "completed" && res.data.result) {
+        applyCompletedResult(res.data.result);
+        return;
+      }
+
+      const jobId: string | undefined = res.data.job_id;
+      if (!jobId) {
+        throw new Error("Missing background job identifier.");
+      }
+
+      const startedAt = Date.now();
+      const maxWaitMs = 120_000;
+
+      const pollJob = async (): Promise<void> => {
+        if (Date.now() - startedAt > maxWaitMs) {
+          throw new Error("Report analysis timed out. Please refresh your reports list.");
+        }
+        const statusRes = await api.get(`/reports/jobs/${encodeURIComponent(jobId)}`);
+        const job = statusRes.data?.data;
+        if (!job) {
+          throw new Error("Unable to check report analysis status.");
+        }
+        if (job.progress_step) {
+          setScanProgressStep(job.progress_step);
+        }
+        if (job.status === "completed" && job.result) {
+          applyCompletedResult(job.result);
+          return;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error_message || "Failed to analyze report.");
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          activeJobPollRef.current = window.setTimeout(() => {
+            activeJobPollRef.current = null;
+            pollJob().then(resolve).catch(reject);
+          }, 900);
+        });
+      };
+
+      await pollJob();
     } catch (err: unknown) {
       const axiosErr = err as { response?: { data?: { detail?: string; message?: string } } };
       const msg =
@@ -412,11 +509,22 @@ export function ReportsList() {
     setScanFileUrl("");
   };
 
-  const filtered = reports.filter(
-    (r) =>
-      r.filename.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      r.analysis?.toLowerCase().includes(searchTerm.toLowerCase())
+  const indexedReports = useMemo(
+    () =>
+      reports.map((report) => ({
+        report,
+        searchText: `${report.filename}\n${report.analysis ?? ""}`.toLowerCase(),
+      })),
+    [reports]
   );
+
+  const filtered = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    if (!query) return reports;
+    return indexedReports
+      .filter((entry) => entry.searchText.includes(query))
+      .map((entry) => entry.report);
+  }, [reports, indexedReports, searchTerm]);
 
   return (
     <div className="space-y-6 pb-8">
@@ -424,6 +532,7 @@ export function ReportsList() {
         <ScanModal
           filename={scanFilename}
           phase={scanPhase}
+          progressStep={scanProgressStep}
           analysis={scanAnalysis}
           fileUrl={scanFileUrl}
           onClose={closeScanModal}

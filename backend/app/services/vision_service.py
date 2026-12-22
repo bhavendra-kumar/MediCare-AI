@@ -2,6 +2,7 @@ import json
 import mimetypes
 import os
 import re
+import threading
 
 from google.cloud import vision
 from google.oauth2 import service_account
@@ -9,7 +10,11 @@ from google.oauth2 import service_account
 from app.config.settings import load_backend_env
 from app.services.gemini_service import generate_multimodal_text
 from app.services.ocr_service import extract_text_from_image_bytes as tesseract_ocr_bytes
+from app.utils.image_utils import optimize_image_bytes_for_ai
 from app.utils.logging_config import get_logger
+from app.utils.metrics import track_duration
+
+_OCR_SEMAPHORE = threading.BoundedSemaphore(value=6)
 
 load_backend_env()
 logger = get_logger("services.vision")
@@ -65,39 +70,47 @@ def extract_text_from_image_bytes(image_bytes: bytes, mime_type: str = "image/pn
     """Extract readable medical text using Cloud Vision -> Gemini Vision -> Tesseract fallback."""
     global _vision_billing_disabled
 
-    if client and not _vision_billing_disabled:
+    with _OCR_SEMAPHORE, track_duration("ocr"):
+        optimized_bytes, optimized_mime = optimize_image_bytes_for_ai(image_bytes, mime_type)
+
+        if client and not _vision_billing_disabled:
+            try:
+                image = vision.Image(content=optimized_bytes)
+                response = client.text_detection(image=image)
+                if response.error.message:
+                    logger.warning("Cloud Vision API notice: %s", response.error.message)
+                elif response.text_annotations:
+                    normalized = normalize_extracted_text(response.text_annotations[0].description)
+                    if normalized:
+                        return normalized
+            except Exception as exc:
+                if "BILLING_DISABLED" in str(exc) or "403" in str(exc):
+                    _vision_billing_disabled = True
+                    logger.warning("Cloud Vision billing disabled; routing OCR to Gemini Vision.")
+                else:
+                    logger.warning("Cloud Vision OCR failed (%s); falling back to Gemini Vision.", type(exc).__name__)
+
         try:
-            image = vision.Image(content=image_bytes)
-            response = client.text_detection(image=image)
-            if response.error.message:
-                logger.warning("Cloud Vision API notice: %s", response.error.message)
-            elif response.text_annotations:
-                normalized = normalize_extracted_text(response.text_annotations[0].description)
-                if normalized:
-                    return normalized
+            gemini_text = generate_multimodal_text(
+                _OCR_PROMPT,
+                optimized_bytes,
+                optimized_mime,
+                task_type="ocr",
+            )
+            normalized = normalize_extracted_text(gemini_text)
+            lowered = normalized.lower()
+            if (
+                not normalized
+                or normalized == "NO_TEXT_FOUND"
+                or "no readable text found" in lowered
+                or "image is blank" in lowered
+            ):
+                return ""
+            return normalized
         except Exception as exc:
-            if "BILLING_DISABLED" in str(exc) or "403" in str(exc):
-                _vision_billing_disabled = True
-                logger.warning("Cloud Vision billing disabled; routing OCR to Gemini Vision.")
-            else:
-                logger.warning("Cloud Vision OCR failed (%s); falling back to Gemini Vision.", type(exc).__name__)
+            logger.warning("Gemini Vision OCR failed (%s); trying Tesseract fallback.", type(exc).__name__)
 
-    try:
-        gemini_text = generate_multimodal_text(_OCR_PROMPT, image_bytes, mime_type)
-        normalized = normalize_extracted_text(gemini_text)
-        lowered = normalized.lower()
-        if (
-            not normalized
-            or normalized == "NO_TEXT_FOUND"
-            or "no readable text found" in lowered
-            or "image is blank" in lowered
-        ):
-            return ""
-        return normalized
-    except Exception as exc:
-        logger.warning("Gemini Vision OCR failed (%s); trying Tesseract fallback.", type(exc).__name__)
-
-    return normalize_extracted_text(tesseract_ocr_bytes(image_bytes))
+        return normalize_extracted_text(tesseract_ocr_bytes(optimized_bytes))
 
 
 def extract_text_from_image(image_path: str) -> str:

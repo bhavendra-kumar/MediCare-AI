@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { setStoredLanguage } from "@/lib/clinical";
+import { signOutFirebase } from "@/lib/firebase";
 
 export interface User {
   id: string;
@@ -25,45 +26,74 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function isTokenExpired(jwtToken: string): boolean {
+  try {
+    const parts = jwtToken.split(".");
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const payload = JSON.parse(atob(padded)) as { exp?: number };
+    if (typeof payload.exp === "number") {
+      return Date.now() >= payload.exp * 1000;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const isLoggingOutRef = React.useRef(false);
   const router = useRouter();
 
   const logout = React.useCallback(() => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
     localStorage.removeItem("token");
     localStorage.removeItem("user");
+    void signOutFirebase();
     setToken(null);
     setUser(null);
     router.push("/login");
+    setTimeout(() => {
+      isLoggingOutRef.current = false;
+    }, 300);
   }, [router]);
 
   useEffect(() => {
-    // Initialize auth state from local storage
-    const storedToken = localStorage.getItem("token");
-    const storedUser = localStorage.getItem("user");
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const storedToken = localStorage.getItem("token");
+      const storedUser = localStorage.getItem("user");
 
-    const initAuth = async () => {
-      if (storedToken && storedUser) {
+      if (storedToken && storedUser && !isTokenExpired(storedToken)) {
         try {
           setToken(storedToken);
           setUser(JSON.parse(storedUser));
         } catch {
-          logout();
+          localStorage.removeItem("token");
+          localStorage.removeItem("user");
         }
+      } else if (storedToken || storedUser) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
       }
       setIsLoading(false);
-    };
-    initAuth();
+    });
 
-    // Global listener for 401 responses from api.ts
     const handleUnauthorized = () => {
       logout();
     };
 
     window.addEventListener("auth-unauthorized", handleUnauthorized);
-    return () => window.removeEventListener("auth-unauthorized", handleUnauthorized);
+    return () => {
+      active = false;
+      window.removeEventListener("auth-unauthorized", handleUnauthorized);
+    };
   }, [logout]);
 
   const login = (newToken: string, newUser: User) => {

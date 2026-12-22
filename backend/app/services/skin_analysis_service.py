@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 from app.services.gemini_service import generate_structured_output
 from app.services.safety_service import get_medical_disclaimer
+from app.utils.image_utils import optimize_image_bytes_for_ai
 from app.utils.language_utils import build_language_instruction, normalize_language
 
 
@@ -175,11 +176,12 @@ def analyze_skin_image_bytes(
     6. Write ALL human-readable fields (condition, observed_features, possible_indication, simple_explanation, care_steps, precautions, when_to_see_doctor, recommendation) in the target language specified above.
     """
 
+    optimized_bytes, optimized_mime = optimize_image_bytes_for_ai(image_bytes, mime_type)
     structured = generate_structured_output(
         prompt,
         SkinAnalysisResult,
-        media_bytes=image_bytes,
-        mime_type=mime_type,
+        media_bytes=optimized_bytes,
+        mime_type=optimized_mime,
         thinking_level="low",
     )
     return _compose_readable_recommendation(structured, lang_code)

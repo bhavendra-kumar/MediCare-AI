@@ -171,37 +171,23 @@ export function Dashboard() {
     let active = true;
 
     const loadDashboard = async () => {
-      const [scoreRes, reportsRes, aptRes, insightsRes, skinRes] =
-        await Promise.allSettled([
-          api.get("/dashboard/health-score"),
-          api.get("/reports/history?page=1&limit=4"),
-          api.get("/appointments/"),
-          api.get("/health-insights/"),
-          api.get("/skin/history"),
-        ]);
+      try {
+        const overviewRes = await api.get("/dashboard/overview");
+        if (!active) return;
 
-      if (!active) return;
-
-      if (scoreRes.status === "fulfilled" && scoreRes.value.data?.success) {
-        setSummary(scoreRes.value.data.data);
+        const payload = overviewRes.data?.data;
+        if (overviewRes.data?.success && payload) {
+          if (payload.summary) setSummary(payload.summary);
+          if (payload.insights) setInsights(payload.insights);
+          setReports(payload.recent_reports ?? []);
+          setAppointments(payload.appointments ?? []);
+          setSkinCount(payload.skin_count ?? payload.summary?.skin_analysis_count ?? 0);
+        }
+      } catch {
+        // Keep graceful empty state on transient error
+      } finally {
+        if (active) setIsLoading(false);
       }
-      if (reportsRes.status === "fulfilled" && reportsRes.value.data?.success) {
-        setReports(reportsRes.value.data.data ?? []);
-      }
-      if (aptRes.status === "fulfilled" && aptRes.value.data?.success) {
-        setAppointments(aptRes.value.data.data ?? []);
-      }
-      if (
-        insightsRes.status === "fulfilled" &&
-        insightsRes.value.data?.success
-      ) {
-        setInsights(insightsRes.value.data.data);
-      }
-      if (skinRes.status === "fulfilled" && skinRes.value.data?.success) {
-        setSkinCount((skinRes.value.data.data ?? []).length);
-      }
-
-      setIsLoading(false);
     };
 
     loadDashboard();

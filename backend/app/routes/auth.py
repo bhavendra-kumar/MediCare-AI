@@ -12,10 +12,14 @@ from app.config.settings import is_production
 from app.database.db import otp_collection, users_collection
 from app.utils.auth_middleware import verify_token
 from app.utils.exceptions import AuthenticationError, NotFoundError, ValidationError
+from app.utils.firebase_auth import verify_firebase_id_token
 from app.utils.jwt_handler import create_reset_token, create_token, verify_reset_token
-from app.utils.language_utils import normalize_language
+from app.utils.language_utils import invalidate_user_language_cache, normalize_language
 from app.utils.logging_config import get_logger
+from app.utils.metrics import track_duration
 from app.utils.rate_limiter import rate_limit
+
+_http_session = requests.Session()
 from app.utils.security import (
     generate_secure_otp,
     hash_otp,
@@ -50,6 +54,10 @@ class LoginModel(BaseModel):
     password: str
 
 
+class FirebaseAuthModel(BaseModel):
+    id_token: str = Field(min_length=1, max_length=16384)
+
+
 class OtpSendModel(BaseModel):
     email: str
     purpose: str = "reset_password"
@@ -79,7 +87,7 @@ class UpdateProfileModel(BaseModel):
 
 
 @router.post("/signup", dependencies=[Depends(rate_limit(15, 60, "auth_signup"))])
-async def signup(data: SignupModel):
+def signup(data: SignupModel):
     email = _normalize_email(data.email)
     name = data.name.strip()
     if not name:
@@ -89,11 +97,13 @@ async def signup(data: SignupModel):
     if pwd_err:
         raise ValidationError(pwd_err)
 
-    existing_user = users_collection.find_one({"email": email})
+    with track_duration("db"):
+        existing_user = users_collection.find_one({"email": email}, {"_id": 1})
     if existing_user:
         return {"success": False, "message": "User already exists"}
 
-    hashed_password = hash_password(data.password)
+    with track_duration("auth"):
+        hashed_password = hash_password(data.password)
     user_doc = {
         "name": name,
         "email": email,
@@ -104,10 +114,12 @@ async def signup(data: SignupModel):
     }
 
     try:
-        result = users_collection.insert_one(user_doc)
+        with track_duration("db"):
+            result = users_collection.insert_one(user_doc)
     except DuplicateKeyError:
         return {"success": False, "message": "User already exists"}
 
+    invalidate_user_language_cache(email)
     token = create_token({"email": email, "user_id": str(result.inserted_id)})
     logger.info("New user registered: user_id=%s", str(result.inserted_id))
 
@@ -123,10 +135,21 @@ async def signup(data: SignupModel):
 
 
 @router.post("/login", dependencies=[Depends(rate_limit(20, 60, "auth_login"))])
-async def login(data: LoginModel):
+def login(data: LoginModel):
     email = _normalize_email(data.email)
-    user = users_collection.find_one({"email": email})
-    if not user or not verify_password(data.password, user.get("password", "")):
+    with track_duration("db"):
+        user = users_collection.find_one(
+            {"email": email},
+            {"_id": 1, "name": 1, "email": 1, "password": 1, "language": 1, "avatar": 1, "bio": 1},
+        )
+    if user and not user.get("password"):
+        return {
+            "success": False,
+            "message": "This account uses Google Sign-In. Please continue with Google or reset your password.",
+        }
+    with track_duration("auth"):
+        password_ok = bool(user) and verify_password(data.password, user.get("password") or "")
+    if not password_ok:
         return {"success": False, "message": "Invalid credentials"}
 
     user_id = str(user.get("_id", email))
@@ -147,8 +170,81 @@ async def login(data: LoginModel):
     }
 
 
+@router.post("/firebase", dependencies=[Depends(rate_limit(20, 60, "auth_firebase"))])
+def firebase_auth(data: FirebaseAuthModel):
+    with track_duration("auth"):
+        claims = verify_firebase_id_token(data.id_token)
+    email = _normalize_email(claims["email"])
+    firebase_uid = str(claims["sub"]).strip()
+    display_name = str(claims.get("name") or "").strip() or email.split("@", 1)[0]
+    picture = str(claims.get("picture") or "").strip() or None
+
+    with track_duration("db"):
+        user = users_collection.find_one(
+            {"email": email},
+            {"_id": 1, "name": 1, "email": 1, "language": 1, "avatar": 1, "bio": 1, "firebase_uid": 1},
+        )
+    is_new_user = False
+
+    if user:
+        updates: dict = {"email_verified": True}
+        if not user.get("firebase_uid"):
+            updates["firebase_uid"] = firebase_uid
+        if picture and not user.get("avatar"):
+            updates["avatar"] = picture
+        with track_duration("db"):
+            users_collection.update_one({"_id": user["_id"]}, {"$set": updates})
+        user = {**user, **updates}
+    else:
+        is_new_user = True
+        user_doc = {
+            "name": display_name,
+            "email": email,
+            "password": None,
+            "auth_provider": "google",
+            "firebase_uid": firebase_uid,
+            "avatar": picture,
+            "language": None,
+            "email_verified": True,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            with track_duration("db"):
+                result = users_collection.insert_one(user_doc)
+            user = {**user_doc, "_id": result.inserted_id}
+            logger.info("New Google user registered: user_id=%s", str(result.inserted_id))
+        except DuplicateKeyError:
+            is_new_user = False
+            with track_duration("db"):
+                user = users_collection.find_one(
+                    {"email": email},
+                    {"_id": 1, "name": 1, "email": 1, "language": 1, "avatar": 1, "bio": 1},
+                )
+            if not user:
+                raise AuthenticationError("Unable to complete Google sign-in.")
+
+    invalidate_user_language_cache(email)
+    user_id = str(user.get("_id", email))
+    token = create_token({"email": email, "user_id": user_id})
+    logger.info("User signed in via Firebase Google: user_id=%s", user_id)
+
+    return {
+        "success": True,
+        "token": token,
+        "is_new_user": is_new_user,
+        "user": {
+            "id": user_id,
+            "name": user.get("name") or display_name,
+            "email": email,
+            "language": user.get("language"),
+            "avatar": user.get("avatar"),
+            "bio": user.get("bio"),
+        },
+    }
+
+
 @router.post("/otp/send", dependencies=[Depends(rate_limit(5, 60, "otp_send"))])
-async def send_otp(data: OtpSendModel):
+def send_otp(data: OtpSendModel):
     email = _normalize_email(data.email)
     purpose = (data.purpose or "reset_password").strip().lower()
     if purpose not in {"reset_password", "verify_email"}:
@@ -197,7 +293,7 @@ async def send_otp(data: OtpSendModel):
     )
 
     try:
-        resp = requests.post(
+        resp = _http_session.post(
             "https://api.resend.com/emails",
             headers={
                 "Content-Type": "application/json",
@@ -229,7 +325,7 @@ async def send_otp(data: OtpSendModel):
 
 
 @router.post("/otp/verify", dependencies=[Depends(rate_limit(10, 60, "otp_verify"))])
-async def verify_otp_code(data: OtpVerifyModel):
+def verify_otp_code(data: OtpVerifyModel):
     email = _normalize_email(data.email)
     otp = (data.otp or "").strip()
     if len(otp) != 6 or not otp.isdigit():
@@ -278,7 +374,7 @@ async def verify_otp_code(data: OtpVerifyModel):
 
 
 @router.post("/reset-password", dependencies=[Depends(rate_limit(10, 60, "auth_reset"))])
-async def reset_password(
+def reset_password(
     data: ResetPasswordModel,
     authorization: Optional[str] = Header(None),
 ):
@@ -311,15 +407,17 @@ async def reset_password(
 
 
 @router.post("/update-language")
-async def update_language(
+def update_language(
     data: UpdateLanguageModel,
     user: dict = Depends(verify_token),
 ):
     normalized = normalize_language(data.language)
-    users_collection.update_one(
-        {"email": user["email"]},
-        {"$set": {"language": normalized}},
-    )
+    with track_duration("db"):
+        users_collection.update_one(
+            {"email": user["email"]},
+            {"$set": {"language": normalized}},
+        )
+    invalidate_user_language_cache(user["email"])
     return {
         "success": True,
         "language": normalized,
@@ -328,8 +426,9 @@ async def update_language(
 
 
 @router.get("/profile")
-async def get_profile(user: dict = Depends(verify_token)):
-    user_record = users_collection.find_one({"email": user["email"]}, {"password": 0})
+def get_profile(user: dict = Depends(verify_token)):
+    with track_duration("db"):
+        user_record = users_collection.find_one({"email": user["email"]}, {"password": 0})
     if not user_record:
         return {"success": False, "message": "User not found"}
     user_record["_id"] = str(user_record.get("_id", ""))
@@ -337,7 +436,7 @@ async def get_profile(user: dict = Depends(verify_token)):
 
 
 @router.put("/profile")
-async def update_profile(
+def update_profile(
     data: UpdateProfileModel,
     user: dict = Depends(verify_token),
 ):
@@ -345,8 +444,9 @@ async def update_profile(
     if not updates:
         raise ValidationError("No profile fields provided to update.")
 
-    users_collection.update_one({"email": user["email"]}, {"$set": updates})
-    updated = users_collection.find_one({"email": user["email"]}, {"password": 0})
+    with track_duration("db"):
+        users_collection.update_one({"email": user["email"]}, {"$set": updates})
+        updated = users_collection.find_one({"email": user["email"]}, {"password": 0})
     if updated:
         updated["_id"] = str(updated.get("_id", ""))
     return {"success": True, "user": updated}

@@ -11,11 +11,13 @@ class AppError(Exception):
         status_code: int = 500,
         error_code: str = "INTERNAL_ERROR",
         detail: Optional[str] = None,
+        headers: Optional[dict[str, str]] = None,
     ) -> None:
         super().__init__(detail or message)
         self.user_message = message
         self.status_code = status_code
         self.error_code = error_code
+        self.headers = dict(headers) if headers else None
 
 
 class AuthenticationError(AppError):
@@ -54,8 +56,16 @@ class RateLimitError(AppError):
         self,
         message: str = "Too many requests. Please try again later.",
         detail: Optional[str] = None,
+        retry_after: Optional[int] = None,
     ) -> None:
-        super().__init__(message, status_code=429, error_code="RATE_LIMITED", detail=detail)
+        headers = {"Retry-After": str(max(1, int(retry_after)))} if retry_after is not None else None
+        super().__init__(
+            message,
+            status_code=429,
+            error_code="RATE_LIMITED",
+            detail=detail,
+            headers=headers,
+        )
 
 
 class AIServiceError(AppError):
@@ -66,8 +76,15 @@ class AIServiceError(AppError):
         status_code: int = 503,
         error_code: str = "AI_SERVICE_UNAVAILABLE",
         detail: Optional[str] = None,
+        headers: Optional[dict[str, str]] = None,
     ) -> None:
-        super().__init__(message, status_code=status_code, error_code=error_code, detail=detail)
+        super().__init__(
+            message,
+            status_code=status_code,
+            error_code=error_code,
+            detail=detail,
+            headers=headers,
+        )
 
 
 class OCRServiceError(AppError):

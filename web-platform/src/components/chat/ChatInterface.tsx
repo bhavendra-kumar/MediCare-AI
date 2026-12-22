@@ -232,11 +232,33 @@ export function ChatInterface() {
     return () => clearTimeout(timer);
   }, [storageKey]);
 
-  // Fetch user's medical reports for optional clinical context
+  const selectReportWithDetails = useCallback(async (rep: ReportRecord | null) => {
+    if (!rep) {
+      setSelectedReport(null);
+      return;
+    }
+    if (rep.analysis) {
+      setSelectedReport(rep);
+      return;
+    }
+    setSelectedReport(rep);
+    try {
+      const itemRes = await api.get(`/reports/item/${encodeURIComponent(rep.filename)}`);
+      if (itemRes.data?.success && itemRes.data.data) {
+        const fullRep: ReportRecord = itemRes.data.data;
+        setSelectedReport(fullRep);
+        setReports((prev) => prev.map((r) => (r.filename === fullRep.filename ? fullRep : r)));
+      }
+    } catch {
+      // Keep filename reference if full fetch fails
+    }
+  }, []);
+
+  // Fetch user's medical reports for optional clinical context (lightweight summary first)
   useEffect(() => {
     const loadReports = async () => {
       try {
-        const res = await api.get("/reports/history?page=1&limit=25");
+        const res = await api.get("/reports/history?page=1&limit=20&summary_only=true");
         if (res.data?.success) {
           const list: ReportRecord[] = res.data.data ?? [];
           setReports(list);
@@ -250,7 +272,7 @@ export function ChatInterface() {
                 (r) => r.filename === decodeURIComponent(reportParam)
               );
               if (matched) {
-                setSelectedReport(matched);
+                void selectReportWithDetails(matched);
                 setActiveThreadId(null);
                 setMessages([]);
               }
@@ -262,7 +284,7 @@ export function ChatInterface() {
       }
     };
     loadReports();
-  }, []);
+  }, [selectReportWithDetails]);
 
   useEffect(() => {
     localStorage.setItem("chat_draft_message", input);
@@ -489,7 +511,7 @@ export function ChatInterface() {
       .join("\n\n");
 
     const contextSections: string[] = [];
-    if (selectedReport) {
+    if (selectedReport?.analysis) {
       contextSections.push(
         `[Medical Report Context - ${selectedReport.filename}]:\n${selectedReport.analysis.slice(
           0,
@@ -889,7 +911,7 @@ export function ChatInterface() {
                               key={`${rep.filename}-${idx}`}
                               type="button"
                               onClick={() => {
-                                setSelectedReport(active ? null : rep);
+                                void selectReportWithDetails(active ? null : rep);
                                 setShowReportPicker(false);
                               }}
                               className={cn(

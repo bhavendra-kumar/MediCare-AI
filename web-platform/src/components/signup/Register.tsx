@@ -5,7 +5,8 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getSafeRedirectPath } from "@/lib/utils";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -25,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { GoogleAuthButton } from "@/components/auth/GoogleAuthButton";
 
 const registerSchema = z
   .object({
@@ -73,6 +75,8 @@ const perks = [
 
 export function RegisterComponent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTo = getSafeRedirectPath(searchParams.get("next"));
   const [isLoading, setIsLoading] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = React.useState(false);
@@ -97,7 +101,11 @@ export function RegisterComponent() {
 
       if (response.data && response.data.success) {
         toast.success("Account created successfully. Please sign in.");
-        router.push("/login");
+        router.push(
+          redirectTo !== "/dashboard"
+            ? `/login?next=${encodeURIComponent(redirectTo)}`
+            : "/login"
+        );
       } else {
         toast.error(
           response.data.message || "Registration failed. Please try again."
@@ -166,7 +174,7 @@ export function RegisterComponent() {
 
       {/* Right Form Panel */}
       <div className="flex flex-1 flex-col justify-center px-5 py-10 sm:px-10 dashboard-canvas overflow-y-auto">
-        <div className="dashboard-card mx-auto w-full max-w-112 p-7 sm:p-8 space-y-7">
+        <div className="dashboard-card mx-auto w-full max-w-md p-7 sm:p-8 space-y-7">
           <div className="flex items-center justify-between">
             <Link
               href="/"
@@ -187,6 +195,33 @@ export function RegisterComponent() {
             <p className="mt-1.5 text-sm text-[#64748B] dark:text-slate-400">
               Get started with MediCare AI in less than a minute.
             </p>
+          </div>
+
+          <div className="space-y-3">
+            <GoogleAuthButton
+              mode="signup"
+              disabled={isLoading}
+              redirectTo={redirectTo}
+            />
+            <p className="text-[11px] text-center text-[#64748B] dark:text-slate-400">
+              By continuing with Google, you agree to our{" "}
+              <Link href="/terms" className="text-[#2563EB] hover:underline dark:text-blue-400">
+                Terms
+              </Link>{" "}
+              and{" "}
+              <Link href="/privacy" className="text-[#2563EB] hover:underline dark:text-blue-400">
+                Privacy Policy
+              </Link>
+              .
+            </p>
+
+            <div className="relative flex items-center pt-1">
+              <div className="grow border-t border-slate-200/80 dark:border-slate-800" />
+              <span className="mx-3 shrink text-xs font-medium uppercase tracking-wider text-slate-400">
+                or register with email
+              </span>
+              <div className="grow border-t border-slate-200/80 dark:border-slate-800" />
+            </div>
           </div>
 
           <form className="space-y-4" onSubmit={handleSubmit(onSubmit)}>
@@ -365,7 +400,11 @@ export function RegisterComponent() {
           <p className="text-center text-sm text-[#64748B] dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-slate-800">
             Already have an account?{" "}
             <Link
-              href="/login"
+              href={
+                redirectTo !== "/dashboard"
+                  ? `/login?next=${encodeURIComponent(redirectTo)}`
+                  : "/login"
+              }
               className="font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
             >
               Sign in

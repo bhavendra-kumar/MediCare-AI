@@ -25,6 +25,20 @@ export interface ExtractedIndicator {
   status: "abnormal" | "normal" | "info";
 }
 
+const MD_HEADING_RE = /^#{1,4}\s+(.+)/;
+const NUMBERED_SECTION_HEADING_RE =
+  /^\*{0,2}\d+\.\s*\*{0,2}\s*([A-Za-z][A-Za-z\s/&'-]{2,45})\*{0,2}:?\s*(.*)$/;
+const BOLD_HEADING_RE = /^\*\*([A-Za-z][A-Za-z\s/&'-]{2,45})\*\*:?\s*(.*)$/;
+const BULLET_LINE_RE = /^[*\-•]\s+(.+)/;
+const NUMBERED_LINE_RE = /^\d+\.\s+(.+)/;
+const BOLD_MARKER_GLOBAL_RE = /\*\*/g;
+const TRAILING_COLON_RE = /:$/;
+const ABNORMAL_CUE_RE =
+  /\b(high|elevated|low|deficient|borderline|abnormal|outside|above|below|critical|positive)\b/;
+const NORMAL_CUE_RE =
+  /\b(normal|optimal|within normal|within reference|healthy|negative)\b/;
+const PREVIEW_PREFIX_RE = /^[#*>\-\d.]+\s*/;
+
 export function classifySectionHeading(heading: string): ClinicalCategory {
   const h = heading.toLowerCase();
   if (
@@ -90,7 +104,6 @@ export function classifySectionHeading(heading: string): ClinicalCategory {
     h.includes("ಹಸಿರು") ||
     h.includes("স্বাভাবিক") ||
     h.includes("সবুজ") ||
-    h.includes("सामान्य") ||
     h.includes("हिरवा")
   ) {
     return "normal";
@@ -135,11 +148,11 @@ export function parseReportAnalysis(text: string): ParsedAnalysisGroup[] {
 
   const flushLists = () => {
     if (bulletBuffer.length > 0) {
-      currentGroup.blocks.push({ type: "bullets", items: [...bulletBuffer] });
+      currentGroup.blocks.push({ type: "bullets", items: bulletBuffer });
       bulletBuffer = [];
     }
     if (numberedBuffer.length > 0) {
-      currentGroup.blocks.push({ type: "numbered", items: [...numberedBuffer] });
+      currentGroup.blocks.push({ type: "numbered", items: numberedBuffer });
       numberedBuffer = [];
     }
   };
@@ -151,83 +164,96 @@ export function parseReportAnalysis(text: string): ParsedAnalysisGroup[] {
     }
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
     if (!line) {
       flushLists();
       continue;
     }
 
-    const mdHeading = line.match(/^#{1,4}\s+(.+)/);
-    const numberedSectionHeading = line.match(
-      /^\*{0,2}\d+\.\s*\*{0,2}\s*([A-Za-z][A-Za-z\s/&'-]{2,45})\*{0,2}:?\s*(.*)$/
-    );
-    const boldHeading = line.match(/^\*\*([A-Za-z][A-Za-z\s/&'-]{2,45})\*\*:?\s*(.*)$/);
+    const firstChar = line.charCodeAt(0);
 
-    if (mdHeading) {
-      pushGroupIfNonEmpty();
-      const title = mdHeading[1].replace(/\*\*/g, "").replace(/:$/, "").trim();
-      currentGroup = {
-        title,
-        category: classifySectionHeading(title),
-        blocks: [],
-      };
-      continue;
-    }
-
-    if (numberedSectionHeading) {
-      const candidateTitle = numberedSectionHeading[1].trim();
-      const trailing = numberedSectionHeading[2]?.trim();
-      const knownCat = classifySectionHeading(candidateTitle);
-      if (knownCat !== "general" || line.endsWith(":")) {
+    // Markdown heading (# ... ####)
+    if (firstChar === 35 /* '#' */) {
+      const mdHeading = MD_HEADING_RE.exec(line);
+      if (mdHeading) {
         pushGroupIfNonEmpty();
+        const title = mdHeading[1]
+          .replace(BOLD_MARKER_GLOBAL_RE, "")
+          .replace(TRAILING_COLON_RE, "")
+          .trim();
         currentGroup = {
-          title: candidateTitle,
-          category: knownCat,
+          title,
+          category: classifySectionHeading(title),
           blocks: [],
         };
-        if (trailing) {
-          currentGroup.blocks.push({ type: "paragraph", text: trailing });
-        }
         continue;
       }
     }
 
-    if (boldHeading && !line.startsWith("-") && !line.startsWith("* ")) {
-      const candidateTitle = boldHeading[1].trim();
-      const trailing = boldHeading[2]?.trim();
-      if (candidateTitle.length <= 40) {
-        pushGroupIfNonEmpty();
-        currentGroup = {
-          title: candidateTitle,
-          category: classifySectionHeading(candidateTitle),
-          blocks: [],
-        };
-        if (trailing) {
-          currentGroup.blocks.push({ type: "paragraph", text: trailing });
+    // Bullet item (* / - / •) — check before heading regexes to avoid unnecessary backtracking
+    if (firstChar === 45 /* '-' */ || firstChar === 8226 /* '•' */ || firstChar === 42 /* '*' */) {
+      const bulletMatch = BULLET_LINE_RE.exec(line);
+      if (bulletMatch) {
+        if (numberedBuffer.length > 0) {
+          currentGroup.blocks.push({ type: "numbered", items: numberedBuffer });
+          numberedBuffer = [];
         }
+        bulletBuffer.push(bulletMatch[1]);
         continue;
       }
     }
 
-    const bulletMatch = line.match(/^[*\-•]\s+(.+)/);
-    if (bulletMatch) {
-      if (numberedBuffer.length > 0) {
-        currentGroup.blocks.push({ type: "numbered", items: [...numberedBuffer] });
-        numberedBuffer = [];
+    // Numbered section heading or numbered list item
+    if ((firstChar >= 48 && firstChar <= 57) || firstChar === 42 /* '*' */) {
+      const numberedSectionHeading = NUMBERED_SECTION_HEADING_RE.exec(line);
+      if (numberedSectionHeading) {
+        const candidateTitle = numberedSectionHeading[1].trim();
+        const trailing = numberedSectionHeading[2]?.trim();
+        const knownCat = classifySectionHeading(candidateTitle);
+        if (knownCat !== "general" || line.endsWith(":")) {
+          pushGroupIfNonEmpty();
+          currentGroup = {
+            title: candidateTitle,
+            category: knownCat,
+            blocks: [],
+          };
+          if (trailing) {
+            currentGroup.blocks.push({ type: "paragraph", text: trailing });
+          }
+          continue;
+        }
       }
-      bulletBuffer.push(bulletMatch[1]);
-      continue;
-    }
 
-    const numberedMatch = line.match(/^\d+\.\s+(.+)/);
-    if (numberedMatch) {
-      if (bulletBuffer.length > 0) {
-        currentGroup.blocks.push({ type: "bullets", items: [...bulletBuffer] });
-        bulletBuffer = [];
+      if (firstChar === 42 /* '*' */) {
+        const boldHeading = BOLD_HEADING_RE.exec(line);
+        if (boldHeading) {
+          const candidateTitle = boldHeading[1].trim();
+          const trailing = boldHeading[2]?.trim();
+          if (candidateTitle.length <= 40) {
+            pushGroupIfNonEmpty();
+            currentGroup = {
+              title: candidateTitle,
+              category: classifySectionHeading(candidateTitle),
+              blocks: [],
+            };
+            if (trailing) {
+              currentGroup.blocks.push({ type: "paragraph", text: trailing });
+            }
+            continue;
+          }
+        }
+      } else {
+        const numberedMatch = NUMBERED_LINE_RE.exec(line);
+        if (numberedMatch) {
+          if (bulletBuffer.length > 0) {
+            currentGroup.blocks.push({ type: "bullets", items: bulletBuffer });
+            bulletBuffer = [];
+          }
+          numberedBuffer.push(numberedMatch[1]);
+          continue;
+        }
       }
-      numberedBuffer.push(numberedMatch[1]);
-      continue;
     }
 
     flushLists();
@@ -243,7 +269,7 @@ export function extractIndicatorsFromAnalysis(text: string): ExtractedIndicator[
   const indicators: ExtractedIndicator[] = [];
 
   const classifyLine = (item: string, sectionCategory: ClinicalCategory): ExtractedIndicator | null => {
-    const clean = item.replace(/\*\*/g, "").trim();
+    const clean = item.replace(BOLD_MARKER_GLOBAL_RE, "").trim();
     if (!clean || clean.length < 4) return null;
     const lower = clean.toLowerCase();
 
@@ -266,13 +292,8 @@ export function extractIndicatorsFromAnalysis(text: string): ExtractedIndicator[
         : clean.slice(0, 48).trim() + (clean.length > 48 ? "…" : "");
     const detail = colonIndex > 2 && colonIndex < 55 ? clean.slice(colonIndex + 1).trim() : clean;
 
-    const hasAbnormalCue =
-      /\b(high|elevated|low|deficient|borderline|abnormal|outside|above|below|critical|positive)\b/i.test(
-        lower
-      );
-    const hasNormalCue = /\b(normal|optimal|within normal|within reference|healthy|negative)\b/i.test(
-      lower
-    );
+    const hasAbnormalCue = ABNORMAL_CUE_RE.test(lower);
+    const hasNormalCue = NORMAL_CUE_RE.test(lower);
 
     if (sectionCategory === "abnormal" || (hasAbnormalCue && !hasNormalCue)) {
       return { label, detail, status: "abnormal" };
@@ -298,26 +319,40 @@ export function extractIndicatorsFromAnalysis(text: string): ExtractedIndicator[
       if (block.items) {
         for (const item of block.items) {
           const parsed = classifyLine(item, group.category);
-          if (parsed) indicators.push(parsed);
+          if (parsed) {
+            indicators.push(parsed);
+            if (indicators.length >= 8) return indicators;
+          }
         }
       } else if (block.text && block.text.length < 180) {
         const parsed = classifyLine(block.text, group.category);
-        if (parsed) indicators.push(parsed);
+        if (parsed) {
+          indicators.push(parsed);
+          if (indicators.length >= 8) return indicators;
+        }
       }
     }
   }
 
-  return indicators.slice(0, 8);
+  return indicators;
 }
 
 export function stripMarkdownPreview(text?: string): string {
   if (!text) return "No analysis summary available.";
-  const firstMeaningful =
-    text
-      .split("\n")
-      .map((l) => l.replace(/^[#*>\-\d.]+\s*/g, "").replace(/\*\*/g, "").trim())
-      .find((l) => l.length > 18) || "Analysis ready to view.";
-  return firstMeaningful;
+  let start = 0;
+  const len = text.length;
+  while (start < len) {
+    let end = text.indexOf("\n", start);
+    if (end === -1) end = len;
+    const cleaned = text
+      .slice(start, end)
+      .replace(PREVIEW_PREFIX_RE, "")
+      .replace(BOLD_MARKER_GLOBAL_RE, "")
+      .trim();
+    if (cleaned.length > 18) return cleaned;
+    start = end + 1;
+  }
+  return "Analysis ready to view.";
 }
 
 export function formatClinicalDate(dateInput?: string): string {
