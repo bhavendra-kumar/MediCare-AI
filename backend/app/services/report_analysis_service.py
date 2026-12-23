@@ -1,10 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import re
 from collections import defaultdict
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from app.config.settings import get_report_chunk_size, get_report_max_chunks
 from app.services.gemini_service import generate_structured_output, generate_text
 from app.utils.exceptions import OCRServiceError
 from app.utils.language_utils import build_language_instruction, normalize_language
@@ -12,8 +13,8 @@ from app.utils.logging_config import get_logger
 
 logger = get_logger("services.report_analysis")
 
-_CHUNK_SIZE = 12000
-_MAX_CHUNKS = 5
+_CHUNK_SIZE = 12000  # Default fallback; runtime uses get_report_chunk_size()
+_MAX_CHUNKS = 8      # Default fallback; runtime uses get_report_max_chunks()
 
 _UNITLESS_TESTS = {"inr", "ph", "specific gravity"}
 
@@ -57,6 +58,14 @@ class LabMeasurement(BaseModel):
         default=None,
         description="Clear reason why this test is placed in yellow_review (if applicable)",
     )
+    page_reference: Optional[str] = Field(
+        default=None,
+        description="Source page number(s) from [Page N] markers if present in the extracted text",
+    )
+    extraction_uncertainty: Optional[str] = Field(
+        default=None,
+        description="Note if OCR/extraction for this value or unit appears ambiguous or low-confidence",
+    )
     note: Optional[str] = Field(default=None, description="Brief plain-language note")
 
 
@@ -90,6 +99,19 @@ class ReportAnalysisStructured(BaseModel):
         default=None,
         description="Urgency guidance if urgent_attention_needed is true",
     )
+    processing_status: Literal["complete", "partial"] = Field(
+        default="complete",
+        description="Set to partial when any pages/chunks were skipped, truncated, or failed processing",
+    )
+    is_partial: bool = Field(default=False)
+    partial_warnings: list[str] = Field(default_factory=list)
+    total_pages: Optional[int] = Field(default=None)
+    processed_pages: list[int] = Field(default_factory=list)
+    unprocessed_pages: list[int] = Field(default_factory=list)
+    total_chunks: int = Field(default=1)
+    chunks_processed: int = Field(default=1)
+    chunks_failed: int = Field(default=0)
+    is_text_truncated: bool = Field(default=False)
     disclaimer: str = Field(
         description="Clear disclaimer stating reference ranges are not diagnoses and advising clinician consultation"
     )
@@ -364,31 +386,72 @@ _REPORT_UI_STRINGS: dict[str, dict[str, str]] = {
 }
 
 
-def _chunk_text(text: str, chunk_size: int = _CHUNK_SIZE) -> list[str]:
+_PARTIAL_NOTICE_HEADING = {
+    "en": "Partial Processing Notice",
+    "hi": "आंशिक विश्लेषण सूचना",
+    "te": "పాక్షిక విశ్లేషణ గమనిక",
+    "ta": "பகுதி பகுப்பாய்வு அறிவிப்பு",
+    "ml": "ഭാഗിക വിശകലന അറിയിപ്പ്",
+    "kn": "ಭಾಗಶಃ ವಿಶ್ಲೇಷಣೆ ಸೂಚನೆ",
+    "bn": "আংশিক বিশ্লেষণ বিজ্ঞপ্তি",
+    "mr": "आंशिक विश्लेषण सूचना",
+}
+
+
+def _split_text_into_chunks(text: str, chunk_size: int) -> list[str]:
+    """Split text into bounded chunks preferring page boundaries, then newlines."""
     if len(text) <= chunk_size:
         return [text]
     chunks: list[str] = []
     start = 0
-    while start < len(text) and len(chunks) < _MAX_CHUNKS:
-        end = min(len(text), start + chunk_size)
-        if end < len(text):
-            newline_pos = text.rfind("\n", start, end)
-            if newline_pos > start + chunk_size // 2:
-                end = newline_pos
-        chunks.append(text[start:end].strip())
+    total_len = len(text)
+    while start < total_len:
+        end = min(total_len, start + chunk_size)
+        if end < total_len:
+            page_pos = text.rfind("\n\n[Page ", start + chunk_size // 3, end)
+            if page_pos != -1:
+                end = page_pos
+            else:
+                newline_pos = text.rfind("\n", start + chunk_size // 2, end)
+                if newline_pos != -1:
+                    end = newline_pos
+        part = text[start:end].strip()
+        if part:
+            chunks.append(part)
         start = end
-    return [c for c in chunks if c]
+    return chunks
+
+
+def _chunk_text_with_meta(
+    text: str,
+    chunk_size: Optional[int] = None,
+    max_chunks: Optional[int] = None,
+) -> tuple[list[str], int, bool]:
+    """Return (selected_chunks, total_chunks_in_document, is_truncated)."""
+    eff_size = chunk_size if chunk_size is not None else get_report_chunk_size()
+    eff_max = max_chunks if max_chunks is not None else get_report_max_chunks()
+    all_chunks = _split_text_into_chunks(text, eff_size)
+    total_available = len(all_chunks)
+    if total_available <= eff_max:
+        return all_chunks, total_available, False
+    return all_chunks[:eff_max], total_available, True
+
+
+def _chunk_text(text: str, chunk_size: Optional[int] = None) -> list[str]:
+    selected, _, _ = _chunk_text_with_meta(text, chunk_size=chunk_size)
+    return selected
 
 
 def _summarize_chunk(chunk: str, idx: int, total: int) -> str:
     prompt = f"""
     You are MediCare AI. Extract all lab test names, exact numeric values, units,
-    reference ranges (ONLY if explicitly present), dates, and clinician notes
-    from part {idx} of {total} of this medical report.
+    reference ranges (ONLY if explicitly present), dates, [Page N] references,
+    and clinician notes from part {idx} of {total} of this medical report.
 
     Rules:
-    - Preserve exact source values, dates, and units.
+    - Preserve exact source values, decimals, dates, units, HIGH/LOW flags, and [Page N] tags.
     - Preserve conflicting values if a test appears more than once.
+    - Mark uncertain or illegible OCR values explicitly.
     - NEVER invent measurements, units, or reference ranges not written in the text.
 
     Report Part {idx}:
@@ -601,8 +664,13 @@ def _enforce_color_categorization(
 def analyze_medical_report_structured(
     report_text: str,
     language: str = "en",
+    *,
+    extraction_meta: Optional[dict[str, Any]] = None,
 ) -> ReportAnalysisStructured:
-    """Analyze extracted report text and return a Pydantic-validated, color-categorized analysis."""
+    """
+    Analyze extracted report text and return a Pydantic-validated, color-categorized
+    analysis with explicit completeness metadata (complete vs partial).
+    """
     cleaned = (report_text or "").strip()
     if len(cleaned) < 15 or not any(ch.isalnum() for ch in cleaned):
         raise OCRServiceError(
@@ -612,19 +680,91 @@ def analyze_medical_report_structured(
     lang_code = normalize_language(language)
     lang_directive = build_language_instruction(lang_code)
 
-    chunks = _chunk_text(cleaned)
+    chunks, total_chunks_available, text_truncated = _chunk_text_with_meta(cleaned)
+    failed_chunk_indices: list[int] = []
+    processed_chunk_indices: list[int] = []
+    partial_warnings: list[str] = []
+
     if len(chunks) > 1:
-        logger.info("Chunking long medical report into %d sections concurrently", len(chunks))
-        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
-            condensed_parts = list(
-                pool.map(
-                    lambda pair: _summarize_chunk(pair[1], pair[0] + 1, len(chunks)),
-                    enumerate(chunks),
+        logger.info(
+            "Chunking long medical report into %d section(s) (total_available=%d, truncated=%s)",
+            len(chunks),
+            total_chunks_available,
+            text_truncated,
+        )
+
+        def _extract_one(pair: tuple[int, str]) -> tuple[int, Optional[str], Optional[str]]:
+            idx, body = pair
+            try:
+                return idx, _summarize_chunk(body, idx + 1, len(chunks)), None
+            except Exception as exc:
+                logger.warning(
+                    "Report chunk %d/%d extraction failed: %s",
+                    idx + 1,
+                    len(chunks),
+                    type(exc).__name__,
                 )
+                return idx, None, type(exc).__name__
+
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            chunk_results = list(pool.map(_extract_one, enumerate(chunks)))
+
+        condensed_parts: list[str] = []
+        for idx, text_part, err_name in chunk_results:
+            if text_part and text_part.strip():
+                processed_chunk_indices.append(idx + 1)
+                condensed_parts.append(text_part.strip())
+            else:
+                failed_chunk_indices.append(idx + 1)
+                logger.warning("Chunk %d omitted after error=%s", idx + 1, err_name)
+
+        if not condensed_parts:
+            raise OCRServiceError(
+                "Unable to process the sections of this medical report right now. Please try again."
             )
         analysis_input = "\n\n---\n\n".join(condensed_parts)
     else:
+        processed_chunk_indices = [1]
         analysis_input = chunks[0]
+
+    total_pages: Optional[int] = None
+    processed_pages: list[int] = []
+    unprocessed_pages: list[int] = []
+
+    if isinstance(extraction_meta, dict):
+        total_pages = extraction_meta.get("total_pages")
+        processed_pages = list(extraction_meta.get("processed_pages") or [])
+        skipped_pages = list(extraction_meta.get("skipped_pages") or [])
+        failed_pages = list(extraction_meta.get("failed_pages") or [])
+        empty_pages = list(extraction_meta.get("empty_pages") or [])
+        unprocessed_pages = sorted(set(skipped_pages + failed_pages))
+        if skipped_pages:
+            partial_warnings.append(
+                f"Only the first {len(processed_pages)} of {total_pages} pages were processed; "
+                f"pages {', '.join(map(str, skipped_pages[:20]))}"
+                f"{'...' if len(skipped_pages) > 20 else ''} were not analyzed."
+            )
+        if failed_pages:
+            partial_warnings.append(
+                f"Text extraction or OCR failed on page(s): {', '.join(map(str, failed_pages[:20]))}."
+            )
+        if empty_pages and extraction_meta.get("is_scanned_pdf"):
+            partial_warnings.append(
+                f"No readable text was detected on scanned page(s): {', '.join(map(str, empty_pages[:20]))}."
+            )
+
+    if text_truncated:
+        partial_warnings.append(
+            f"This report was very long: {len(chunks)} of {total_chunks_available} sections were analyzed; "
+            f"remaining sections were not processed."
+        )
+    if failed_chunk_indices:
+        partial_warnings.append(
+            f"Section(s) {', '.join(map(str, failed_chunk_indices))} failed during extraction and "
+            f"were not included in this analysis."
+        )
+
+    is_partial = bool(partial_warnings)
 
     prompt = f"""
     You are MediCare AI — a kind, patient, trustworthy doctor-style communicator explaining a lab report
@@ -635,18 +775,19 @@ def analyze_medical_report_structured(
     Analyze the extracted medical report text below and return a valid structured JSON object.
 
     CRITICAL ACCURACY & SAFETY RULES:
-    1. Preserve exact test names, numeric values, units, and reference ranges from the report.
-    2. NEVER invent missing measurements, units, or reference ranges. If a reference range is missing, set reference_range to null and status to "Indeterminate". If a unit is missing, set unit to null.
-    3. If conflicting values appear for the same test, keep EVERY reported measurement separately and place them in yellow_review.
-    4. Categorize each test accurately:
+    1. Preserve exact test names, numeric values (including decimals), units, HIGH/LOW indicators, and reference ranges from the report.
+    2. If [Page N] markers appear, set page_reference (e.g., "Page 2") on each extracted measurement. If extraction looks ambiguous, note it in extraction_uncertainty.
+    3. NEVER invent missing measurements, units, or reference ranges. If a reference range is missing, set reference_range to null and status to "Indeterminate". If a unit is missing, set unit to null.
+    4. If conflicting values appear for the same test, keep EVERY reported measurement separately and place them in yellow_review.
+    5. Categorize each test accurately:
        - "green_normal": Value is clearly within the report's provided reference range and unit is present. Provide what_it_measures and a short, reassuring plain-language explanation. Leave recommendations empty ([]) for normal tests.
        - "red_attention": Value is High, Low, or Abnormal relative to the report's reference range. Clearly set status to "High" or "Low" (or "Abnormal"), explain what_it_measures, what the result means in everyday words, why_it_matters, practical specific recommendations, and follow_up_guidance.
        - "yellow_review": Reference range is missing, unit is missing/unclear, value is uncertain, or conflicting values exist. Set status to "Indeterminate" and explain review_reason clearly.
-    5. For EVERY test, make sure the explanation clearly covers in simple everyday words: (a) what the test measures, (b) what the reported value means, (c) whether it is within the provided reference range, and (d) for abnormal/uncertain results, why it matters and tailored practical next steps.
-    6. NEVER diagnose a disease from an isolated test result (for example, do not diagnose "anemia" from low hemoglobin alone or "diabetes" from one high glucose/HbA1c alone), and NEVER recommend specific medications or supplements without clinical basis. Explain that reference ranges are typical lab comparison guides—not a diagnosis—and a doctor evaluates them with symptoms and history.
-    7. Avoid frightening or definitive wording, and do not give generic filler advice unrelated to the actual findings.
-    8. Flag urgent_attention_needed = true ONLY if a value looks markedly abnormal/urgent and give calm urgent_guidance.
-    9. Write ALL human-readable fields (summary, simple_explanation, what_it_measures, explanation, why_it_matters, recommendations, follow_up_guidance, review_reason, recommendations_next_steps, follow_up_questions, disclaimer) in the target language specified above.
+    6. For EVERY test, make sure the explanation clearly covers in simple everyday words: (a) what the test measures, (b) what the reported value means, (c) whether it is within the provided reference range, and (d) for abnormal/uncertain results, why it matters and tailored practical next steps.
+    7. NEVER diagnose a disease from an isolated test result (for example, do not diagnose "anemia" from low hemoglobin alone or "diabetes" from one high glucose/HbA1c alone), and NEVER recommend specific medications or supplements without clinical basis. Explain that reference ranges are typical lab comparison guides—not a diagnosis—and a doctor evaluates them with symptoms and history.
+    8. Avoid frightening or definitive wording, and do not give generic filler advice unrelated to the actual findings.
+    9. Flag urgent_attention_needed = true ONLY if a value looks markedly abnormal/urgent and give calm urgent_guidance.
+    10. Write ALL human-readable fields (summary, simple_explanation, what_it_measures, explanation, why_it_matters, recommendations, follow_up_guidance, review_reason, recommendations_next_steps, follow_up_questions, disclaimer) in the target language specified above.
 
     Extracted Report Text:
     {analysis_input}
@@ -657,12 +798,24 @@ def analyze_medical_report_structured(
         ReportAnalysisStructured,
         thinking_level="low",
     )
-    return _enforce_color_categorization(structured, lang_code)
+    structured = _enforce_color_categorization(structured, lang_code)
+    structured.processing_status = "partial" if is_partial else "complete"
+    structured.is_partial = is_partial
+    structured.partial_warnings = partial_warnings
+    structured.total_pages = total_pages
+    structured.processed_pages = processed_pages
+    structured.unprocessed_pages = unprocessed_pages
+    structured.total_chunks = total_chunks_available
+    structured.chunks_processed = len(processed_chunk_indices)
+    structured.chunks_failed = len(failed_chunk_indices)
+    structured.is_text_truncated = text_truncated
+    return structured
 
 
 def _format_measurement_block(m: LabMeasurement, labels: dict[str, str]) -> list[str]:
     unit_part = f" {m.unit}" if m.unit else ""
     range_part = f" | {labels['ref_label']}: {m.reference_range}" if m.reference_range else ""
+    page_part = f" ({m.page_reference})" if m.page_reference else ""
     if m.category == "green_normal":
         status_txt = labels["status_normal"]
     elif m.category == "yellow_review":
@@ -674,7 +827,9 @@ def _format_measurement_block(m: LabMeasurement, labels: dict[str, str]) -> list
     else:
         status_txt = labels["status_abnormal"]
 
-    lines = [f"- **{m.test_name}**: {m.measured_value}{unit_part}{range_part} — **{status_txt}**"]
+    lines = [f"- **{m.test_name}**: {m.measured_value}{unit_part}{range_part}{page_part} — **{status_txt}**"]
+    if m.extraction_uncertainty:
+        lines.append(f"  Note: {m.extraction_uncertainty}")
     if m.what_it_measures:
         lines.append(f"  {labels['measures_label']}: {m.what_it_measures}")
     if m.explanation:
@@ -697,6 +852,13 @@ def format_report_markdown(structured: ReportAnalysisStructured) -> str:
     labels = _REPORT_UI_STRINGS.get(lang_code, _REPORT_UI_STRINGS["en"])
 
     sections: list[str] = []
+
+    if structured.is_partial and structured.partial_warnings:
+        notice_h = _PARTIAL_NOTICE_HEADING.get(lang_code, _PARTIAL_NOTICE_HEADING["en"])
+        sections.append(
+            f"## {notice_h}\n"
+            + "\n".join(f"- {w}" for w in structured.partial_warnings)
+        )
 
     counts_block = (
         f"## {labels['counts_heading']}\n"

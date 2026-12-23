@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import {
     View,
@@ -25,6 +25,27 @@ import {
     analyzeSkin
 } from "../src/services/skinAnalysisService";
 
+function formatSkinAnalysisText(raw: unknown): string {
+    if (typeof raw === "string") return raw;
+    if (raw && typeof raw === "object") {
+        const obj = raw as {
+            condition?: string;
+            severity?: string;
+            confidence?: number;
+            recommendation?: string;
+        };
+        const lines: string[] = [];
+        if (obj.condition) lines.push(obj.condition);
+        if (obj.severity) lines.push(`Severity: ${obj.severity}`);
+        if (typeof obj.confidence === "number") {
+            lines.push(`Confidence: ${Math.round(obj.confidence)}%`);
+        }
+        if (obj.recommendation) lines.push("", obj.recommendation);
+        return lines.join("\n").trim();
+    }
+    return "";
+}
+
 export default function SkinAnalysisScreen() {
 
     const [image, setImage] =
@@ -33,17 +54,30 @@ export default function SkinAnalysisScreen() {
     const [analysis, setAnalysis] =
         useState("");
 
+    const [errorMessage, setErrorMessage] =
+        useState("");
+
     const [loading, setLoading] =
         useState(false);
 
+    const submittingRef = useRef(false);
+    const abortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        return () => {
+            abortRef.current?.abort();
+        };
+    }, []);
+
     const pickImage = async () => {
+        if (submittingRef.current || loading) return;
 
         const result =
             await ImagePicker.launchImageLibraryAsync({
                 mediaTypes:
                     ImagePicker.MediaTypeOptions.Images,
 
-                quality: 1,
+                quality: 0.85,
             });
 
         if (!result.canceled) {
@@ -51,7 +85,14 @@ export default function SkinAnalysisScreen() {
             const selectedImage =
                 result.assets[0];
 
+            if (typeof selectedImage.fileSize === "number" && selectedImage.fileSize > 10 * 1024 * 1024) {
+                setErrorMessage("Image must be smaller than 10 MB.");
+                return;
+            }
+
             setImage(selectedImage);
+            setErrorMessage("");
+            setAnalysis("");
 
             const formData =
                 new FormData();
@@ -65,31 +106,28 @@ export default function SkinAnalysisScreen() {
                     "file",
                     {
                         uri: selectedImage.uri,
-                        type: "image/jpeg",
-                        name: "skin.jpg",
+                        type: selectedImage.mimeType || "image/jpeg",
+                        name: selectedImage.fileName || "skin.jpg",
                     } as any
                 );
             }
 
+            const controller = new AbortController();
+            abortRef.current = controller;
+            submittingRef.current = true;
+
             try {
-
                 setLoading(true);
-
-                const response =
-                    await analyzeSkin(
-                        formData
-                    );
-
-                setAnalysis(
-                    response.analysis
-                );
-
-            } catch (error) {
-
-                console.log(error);
-
+                const response = await analyzeSkin(formData, {
+                    signal: controller.signal,
+                });
+                setAnalysis(formatSkinAnalysisText(response?.analysis));
+            } catch (error: unknown) {
+                const msg = error instanceof Error ? error.message : "Failed to analyze image.";
+                setErrorMessage(msg);
             } finally {
-
+                submittingRef.current = false;
+                abortRef.current = null;
                 setLoading(false);
             }
         }
@@ -105,15 +143,22 @@ export default function SkinAnalysisScreen() {
                 </Text>
 
                 <TouchableOpacity
-                    style={styles.uploadButton}
+                    style={[styles.uploadButton, loading && { opacity: 0.6 }]}
                     onPress={pickImage}
+                    disabled={loading}
                 >
 
                     <Text style={styles.uploadText}>
-                        Upload Skin Image
+                        {loading ? "Analyzing..." : "Upload Skin Image"}
                     </Text>
 
                 </TouchableOpacity>
+
+                {errorMessage ? (
+                    <Text style={{ color: "#DC2626", marginTop: 12, fontSize: 14 }}>
+                        {errorMessage}
+                    </Text>
+                ) : null}
 
                 {image && (
                     <Image

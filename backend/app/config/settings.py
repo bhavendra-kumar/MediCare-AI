@@ -36,19 +36,16 @@ def is_production() -> bool:
 
 def get_gemini_api_key() -> str:
     """Return a cleaned GEMINI_API_KEY (or fallback GOOGLE_API_KEY) from environment."""
-    load_backend_env()
     raw = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
     return raw.strip().strip('"').strip("'")
 
 
 def get_gemini_model() -> str:
-    load_backend_env()
     model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
     return model or "gemini-3.5-flash-lite"
 
 
 def get_gemini_fallback_models() -> list[str]:
-    load_backend_env()
     raw = (os.getenv("GEMINI_FALLBACK_MODELS") or "").strip()
     if raw:
         models = [m.strip() for m in raw.split(",") if m.strip()]
@@ -76,18 +73,15 @@ def get_gemini_max_retries() -> int:
 
 
 def get_mongo_uri() -> str:
-    load_backend_env()
     return (os.getenv("MONGO_URI") or "").strip()
 
 
 def get_mongo_db_name() -> str:
-    load_backend_env()
     name = (os.getenv("MONGO_DB_NAME") or "medicare_ai").strip()
     return name or "medicare_ai"
 
 
 def get_jwt_secret() -> str:
-    load_backend_env()
     secret = (os.getenv("JWT_SECRET") or "").strip()
     if not secret:
         raise RuntimeError("JWT_SECRET is not configured in environment.")
@@ -145,7 +139,6 @@ def get_max_image_bytes() -> int:
 
 
 def get_firebase_project_id() -> str:
-    load_backend_env()
     return (os.getenv("FIREBASE_PROJECT_ID") or "").strip()
 
 
@@ -189,20 +182,17 @@ def get_instance_id() -> str:
 
 
 def get_redis_url() -> str:
-    load_backend_env()
     return (os.getenv("REDIS_URL") or "").strip()
 
 
 def get_storage_backend() -> str:
     """Return configured shared storage backend: auto|s3|cloudinary|mongodb_gridfs|local."""
-    load_backend_env()
     raw = (os.getenv("STORAGE_BACKEND") or "auto").strip().lower()
     allowed = {"auto", "s3", "cloudinary", "mongodb_gridfs", "local"}
     return raw if raw in allowed else "auto"
 
 
 def get_s3_config() -> dict[str, str]:
-    load_backend_env()
     return {
         "bucket": (os.getenv("S3_BUCKET") or "").strip(),
         "region": (os.getenv("S3_REGION") or "auto").strip(),
@@ -276,3 +266,47 @@ def get_rate_limit_backend() -> str:
 
 def get_shutdown_grace_seconds() -> float:
     return _get_float_env("SHUTDOWN_GRACE_SECONDS", 15.0, 0.0, 120.0)
+
+
+def get_max_request_body_bytes() -> int:
+    return _get_int_env("MAX_REQUEST_BODY_MB", 25, 1, 100) * 1024 * 1024
+
+
+def get_max_image_pixels() -> int:
+    return _get_int_env("MAX_IMAGE_PIXELS", 40_000_000, 1_000_000, 178_956_970)
+
+
+def get_pdf_max_pages() -> int:
+    return _get_int_env("PDF_MAX_PAGES", 30, 1, 200)
+
+
+def get_pdf_ocr_batch_size() -> int:
+    return _get_int_env("PDF_OCR_BATCH_SIZE", 3, 1, 8)
+
+
+def get_pdf_ocr_dpi() -> int:
+    return _get_int_env("PDF_OCR_DPI", 160, 100, 300)
+
+
+def get_report_chunk_size() -> int:
+    return _get_int_env("REPORT_CHUNK_SIZE", 12000, 2000, 40000)
+
+
+def get_report_max_chunks() -> int:
+    return _get_int_env("REPORT_MAX_CHUNKS", 8, 1, 30)
+
+
+def get_job_max_runtime_seconds() -> int:
+    return _get_int_env("JOB_MAX_RUNTIME_SECONDS", 300, 30, 1800)
+
+
+def is_socket_io_enabled() -> bool:
+    return _get_bool_env("ENABLE_SOCKET_IO", False)
+
+
+def get_metrics_token() -> str:
+    return (os.getenv("METRICS_TOKEN") or "").strip()
+
+
+def get_sse_max_connections() -> int:
+    return _get_int_env("SSE_MAX_CONNECTIONS", 30, 1, 500)

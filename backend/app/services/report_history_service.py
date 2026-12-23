@@ -19,6 +19,9 @@ def save_report(
     content_hash: Optional[str] = None,
     extracted_text: Optional[str] = None,
     language: Optional[str] = None,
+    extraction_metadata: Optional[dict[str, Any]] = None,
+    processing_status: str = "complete",
+    source_job_id: Optional[str] = None,
 ) -> str:
     report: dict[str, Any] = {
         "user_id": user_id,
@@ -28,6 +31,7 @@ def save_report(
         "structured_analysis": structured_analysis,
         "storage_key": storage_key,
         "mime_type": mime_type,
+        "processing_status": processing_status,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if content_hash:
@@ -36,6 +40,10 @@ def save_report(
         report["extracted_text"] = extracted_text
     if language:
         report["language"] = language
+    if extraction_metadata is not None:
+        report["extraction_metadata"] = extraction_metadata
+    if source_job_id:
+        report["source_job_id"] = source_job_id
 
     with track_duration("db"):
         result = reports_collection.insert_one(report)
@@ -49,36 +57,61 @@ def save_report(
     return report_id
 
 
-def find_cached_report_by_hash(
-    user_id: str,
-    content_hash: str,
-    language: str,
-) -> Optional[dict[str, Any]]:
-    """Return an existing analyzed report for the same user, file hash, and language."""
-    if not content_hash:
+def find_report_by_source_job_id(user_id: str, source_job_id: str) -> Optional[dict[str, Any]]:
+    """Lookup an already-persisted report for idempotent job retries."""
+    if not source_job_id:
         return None
     with track_duration("db"):
         return reports_collection.find_one(
-            {
-                "user_id": user_id,
-                "content_hash": content_hash,
-                "language": language,
-            },
+            {"user_id": user_id, "source_job_id": source_job_id},
             {"storage_key": 0, "extracted_text": 0},
         )
 
 
-def find_extracted_text_by_hash(user_id: str, content_hash: str) -> Optional[str]:
-    """Reuse previously extracted OCR/PDF text when re-analyzing the same file in another language."""
+def find_cached_report_by_hash(
+    user_id: str,
+    content_hash: str,
+    language: str,
+    *,
+    allow_partial: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Return an existing analyzed report for the same user, file hash, and language."""
+    if not content_hash:
+        return None
+    query: dict[str, Any] = {
+        "user_id": user_id,
+        "content_hash": content_hash,
+        "language": language,
+    }
+    if not allow_partial:
+        query["processing_status"] = {"$ne": "partial"}
+    with track_duration("db"):
+        return reports_collection.find_one(
+            query,
+            {"storage_key": 0, "extracted_text": 0},
+        )
+
+
+def find_extracted_text_by_hash(
+    user_id: str,
+    content_hash: str,
+) -> Optional[tuple[str, Optional[dict[str, Any]]]]:
+    """Reuse previously extracted OCR/PDF text only when extraction was not truncated/failed."""
     if not content_hash:
         return None
     with track_duration("db"):
         doc = reports_collection.find_one(
             {"user_id": user_id, "content_hash": content_hash},
-            {"extracted_text": 1},
+            {"extracted_text": 1, "extraction_metadata": 1, "processing_status": 1},
         )
-    if doc and isinstance(doc.get("extracted_text"), str) and doc["extracted_text"].strip():
-        return doc["extracted_text"]
+    if not doc:
+        return None
+    meta = doc.get("extraction_metadata")
+    if isinstance(meta, dict) and (meta.get("is_truncated") or meta.get("failed_pages")):
+        return None
+    text = doc.get("extracted_text")
+    if isinstance(text, str) and text.strip():
+        return text, meta if isinstance(meta, dict) else None
     return None
 
 
@@ -123,18 +156,30 @@ def get_report_by_id(
             )
             if doc:
                 return doc
-        return reports_collection.find_one(
-            {"filename": report_id, "user_id": user_id},
-            projection,
+        # Deterministic newest-first fallback when looking up by filename
+        cursor = (
+            reports_collection.find({"filename": report_id, "user_id": user_id}, projection)
+            .sort("created_at", -1)
+            .limit(1)
         )
+        matches = list(cursor)
+        return matches[0] if matches else None
 
 
 def delete_report(user_id: str, identifier: str) -> Optional[dict[str, Any]]:
-    """Delete a report by ObjectId or filename and return the deleted doc (or None)."""
-    query: dict[str, Any]
-    if ObjectId.is_valid(identifier):
-        query = {"_id": ObjectId(identifier), "user_id": user_id}
-    else:
-        query = {"user_id": user_id, "filename": identifier}
+    """Delete a report by ObjectId or newest matching filename and return the deleted doc."""
     with track_duration("db"):
-        return reports_collection.find_one_and_delete(query)
+        if ObjectId.is_valid(identifier):
+            return reports_collection.find_one_and_delete(
+                {"_id": ObjectId(identifier), "user_id": user_id}
+            )
+        matches = list(
+            reports_collection.find({"user_id": user_id, "filename": identifier}, {"_id": 1})
+            .sort("created_at", -1)
+            .limit(1)
+        )
+        if not matches:
+            return None
+        return reports_collection.find_one_and_delete(
+            {"_id": matches[0]["_id"], "user_id": user_id}
+        )

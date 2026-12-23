@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import api from "@/services/api";
+import api, { openPrivateFile } from "@/services/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +42,7 @@ export interface ReportRecord {
   file_url: string;
   analysis: string;
   created_at: string;
+  processing_status?: "complete" | "partial" | string;
 }
 
 type ScanPhase = "idle" | "scanning" | "done";
@@ -168,15 +169,18 @@ function ScanModal({
             <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 {fileUrl && (
-                  <a
-                    href={fileUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void openPrivateFile(fileUrl).catch(() =>
+                        toast.error("Could not open original file.")
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400 cursor-pointer"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                     View original file
-                  </a>
+                  </button>
                 )}
               </div>
               <div className="flex items-center gap-2.5">
@@ -231,7 +235,9 @@ const ReportRow = React.memo(function ReportRow({
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {report.filename}
               </h3>
-              <Badge variant="success">Analyzed</Badge>
+              <Badge variant={report.processing_status === "partial" ? "warning" : "success"}>
+                {report.processing_status === "partial" ? "Partial" : "Analyzed"}
+              </Badge>
               {flaggedCount > 0 && (
                 <Badge variant="warning">
                   {flaggedCount} Flagged {flaggedCount === 1 ? "Item" : "Items"}
@@ -298,15 +304,18 @@ const ReportRow = React.memo(function ReportRow({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
             <div className="flex items-center gap-4">
               {report.file_url && (
-                <a
-                  href={report.file_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400"
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openPrivateFile(report.file_url).catch(() =>
+                      toast.error("Could not open original document.")
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8] dark:text-blue-400 cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   View original document
-                </a>
+                </button>
               )}
             </div>
             <Button size="sm" variant="outline" asChild>
@@ -336,9 +345,13 @@ export function ReportsList() {
   const [isDeleting, setIsDeleting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeJobPollRef = useRef<number | null>(null);
+  const isSubmittingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (activeJobPollRef.current !== null) {
         window.clearTimeout(activeJobPollRef.current);
       }
@@ -385,6 +398,10 @@ export function ReportsList() {
   };
 
   const handleFile = useCallback(async (file: File) => {
+    if (isSubmittingRef.current) {
+      toast.info("A report is already being analyzed. Please wait for it to finish.");
+      return;
+    }
     const allowed = [
       "application/pdf",
       "image/jpeg",
@@ -395,11 +412,16 @@ export function ReportsList() {
       toast.error("Only PDF, JPG, PNG, or WebP files are supported.");
       return;
     }
+    if (file.size === 0) {
+      toast.error("Selected file is empty.");
+      return;
+    }
     if (file.size > 20 * 1024 * 1024) {
       toast.error("File must be smaller than 20 MB.");
       return;
     }
 
+    isSubmittingRef.current = true;
     setScanFilename(file.name);
     setScanProgressStep("queued");
     setScanAnalysis("");
@@ -410,12 +432,15 @@ export function ReportsList() {
       filename?: string;
       file_url?: string;
       analysis?: string;
+      processing_status?: string;
       deduplicated?: boolean;
     }) => {
+      if (!isMountedRef.current) return;
       const newReport: ReportRecord = {
         filename: resultData.filename ?? file.name,
         file_url: resultData.file_url ?? "",
         analysis: resultData.analysis ?? "",
+        processing_status: resultData.processing_status ?? "complete",
         created_at: new Date().toISOString(),
       };
       setReports((prev) => {
@@ -428,9 +453,11 @@ export function ReportsList() {
       setScanProgressStep("completed");
       setScanPhase("done");
       toast.success(
-        resultData.deduplicated
-          ? "Loaded existing analysis for this identical report"
-          : "Report analyzed and saved"
+        newReport.processing_status === "partial"
+          ? "Report partially analyzed — review skipped pages inside"
+          : resultData.deduplicated
+            ? "Loaded existing analysis for this identical report"
+            : "Report analyzed and saved"
       );
     };
 
@@ -457,14 +484,48 @@ export function ReportsList() {
       }
 
       const startedAt = Date.now();
-      const maxWaitMs = 120_000;
+      const maxWaitMs = 150_000;
+      let consecutiveErrors = 0;
 
       const pollJob = async (): Promise<void> => {
+        if (!isMountedRef.current) return;
         if (Date.now() - startedAt > maxWaitMs) {
-          throw new Error("Report analysis timed out. Please refresh your reports list.");
+          throw new Error("Report analysis is taking longer than expected. Please check your reports list shortly.");
         }
-        const statusRes = await api.get(`/reports/jobs/${encodeURIComponent(jobId)}`);
-        const job = statusRes.data?.data;
+        let job: {
+          status?: string;
+          progress_step?: string;
+          result?: {
+            filename?: string;
+            file_url?: string;
+            analysis?: string;
+            processing_status?: string;
+            deduplicated?: boolean;
+          };
+          error_message?: string;
+        } | undefined;
+        try {
+          const statusRes = await api.get(`/reports/jobs/${encodeURIComponent(jobId)}`);
+          job = statusRes.data?.data;
+          consecutiveErrors = 0;
+        } catch (pollErr: unknown) {
+          const status = (pollErr as { response?: { status?: number } })?.response?.status;
+          const isTransient = !status || status >= 500 || status === 429;
+          consecutiveErrors += 1;
+          if (!isTransient || consecutiveErrors > 3) {
+            throw pollErr;
+          }
+          await new Promise<void>((resolve, reject) => {
+            if (!isMountedRef.current) return resolve();
+            activeJobPollRef.current = window.setTimeout(() => {
+              activeJobPollRef.current = null;
+              pollJob().then(resolve).catch(reject);
+            }, 1500 * consecutiveErrors);
+          });
+          return;
+        }
+
+        if (!isMountedRef.current) return;
         if (!job) {
           throw new Error("Unable to check report analysis status.");
         }
@@ -479,25 +540,31 @@ export function ReportsList() {
           throw new Error(job.error_message || "Failed to analyze report.");
         }
 
+        const elapsed = Date.now() - startedAt;
+        const nextDelayMs = elapsed < 10_000 ? 900 : 1800;
         await new Promise<void>((resolve, reject) => {
+          if (!isMountedRef.current) return resolve();
           activeJobPollRef.current = window.setTimeout(() => {
             activeJobPollRef.current = null;
             pollJob().then(resolve).catch(reject);
-          }, 900);
+          }, nextDelayMs);
         });
       };
 
       await pollJob();
     } catch (err: unknown) {
-      const axiosErr = err as { response?: { data?: { detail?: string; message?: string } } };
-      const msg =
-        axiosErr?.response?.data?.detail ||
-        axiosErr?.response?.data?.message ||
-        (err instanceof Error ? err.message : "Failed to analyze report.");
-      toast.error(msg);
-      setScanPhase("idle");
-      setScanFilename("");
+      if (isMountedRef.current) {
+        const axiosErr = err as { response?: { data?: { detail?: string; message?: string } } };
+        const msg =
+          axiosErr?.response?.data?.message ||
+          axiosErr?.response?.data?.detail ||
+          (err instanceof Error ? err.message : "Failed to analyze report.");
+        toast.error(msg);
+        setScanPhase("idle");
+        setScanFilename("");
+      }
     } finally {
+      isSubmittingRef.current = false;
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }, []);

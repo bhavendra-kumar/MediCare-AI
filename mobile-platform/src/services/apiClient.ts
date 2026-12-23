@@ -19,6 +19,10 @@ apiClient.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    const lang = await AsyncStorage.getItem("medicare_language");
+    if (lang) {
+      config.headers["X-User-Language"] = lang;
+    }
     return config;
   },
   (error) => {

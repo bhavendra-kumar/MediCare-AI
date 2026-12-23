@@ -220,11 +220,12 @@ class MediCareBackendTests(unittest.TestCase):
         )
         self.assertEqual(unauth_reset.status_code, 401)
 
-        # OTP send -> verify -> reset-password
-        otp_send = self.client.post(
-            "/auth/otp/send",
-            json={"email": "alice@example.com", "purpose": "reset_password"},
-        )
+        # OTP send -> verify -> reset-password (isolate from any real RESEND_API_KEY in backend/.env)
+        with patch.dict(os.environ, {"RESEND_API_KEY": ""}, clear=False):
+            otp_send = self.client.post(
+                "/auth/otp/send",
+                json={"email": "alice@example.com", "purpose": "reset_password"},
+            )
         self.assertEqual(otp_send.status_code, 200)
         debug_otp = otp_send.json().get("_debugOtp")
         self.assertTrue(debug_otp and len(debug_otp) == 6)
@@ -506,11 +507,12 @@ class MediCareBackendTests(unittest.TestCase):
         self.assertFalse(body["success"])
         self.assertNotIn("_debugOtp", body)
 
-        # Expired OTP rejection
-        send_res = self.client.post(
-            "/auth/otp/send",
-            json={"email": "prod@example.com", "purpose": "reset_password"},
-        )
+        # Expired OTP rejection (isolate from any real RESEND_API_KEY in backend/.env)
+        with patch.dict(os.environ, {"RESEND_API_KEY": ""}, clear=False):
+            send_res = self.client.post(
+                "/auth/otp/send",
+                json={"email": "prod@example.com", "purpose": "reset_password"},
+            )
         otp_code = send_res.json()["_debugOtp"]
         self.otps.docs[0]["expires_at"] = datetime.now(timezone.utc) - timedelta(minutes=1)
         verify_res = self.client.post(

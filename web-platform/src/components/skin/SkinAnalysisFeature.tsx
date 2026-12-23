@@ -112,43 +112,58 @@ export function SkinAnalysisFeature() {
   const [history, setHistory] = useState<SkinHistoryRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const isSubmittingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const fetchHistory = async () => {
     try {
       const res = await api.get("/skin/history");
-      if (res.data?.success) {
+      if (isMountedRef.current && res.data?.success) {
         setHistory(res.data.data ?? []);
       }
     } catch {
       // Non-blocking if history fails
     } finally {
-      setIsLoadingHistory(false);
+      if (isMountedRef.current) setIsLoadingHistory(false);
     }
   };
 
   useEffect(() => {
-    let active = true;
+    isMountedRef.current = true;
     const initHistory = async () => {
       try {
         const res = await api.get("/skin/history");
-        if (active && res.data?.success) {
+        if (isMountedRef.current && res.data?.success) {
           setHistory(res.data.data ?? []);
         }
       } catch {
         // Non-blocking if history fails
       } finally {
-        if (active) setIsLoadingHistory(false);
+        if (isMountedRef.current) setIsLoadingHistory(false);
       }
     };
     initHistory();
     return () => {
-      active = false;
+      isMountedRef.current = false;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+      }
     };
   }, []);
 
   const handleFile = (file: File) => {
-    if (!file.type.startsWith("image/")) {
+    const allowed = ["image/jpeg", "image/png", "image/webp"];
+    if (!allowed.includes(file.type)) {
       toast.error("Please select a valid image file (JPG, PNG, WebP).");
+      return;
+    }
+    if (file.size === 0) {
+      toast.error("Selected image file is empty.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Image must be smaller than 10 MB.");
       return;
     }
     setSelectedFile(file);
@@ -173,33 +188,111 @@ export function SkinAnalysisFeature() {
   };
 
   const analyzeImage = async () => {
-    if (!selectedFile) return;
+    if (!selectedFile || isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsAnalyzing(true);
     try {
       const optimizedFile = await optimizeSkinUpload(selectedFile);
       const formData = new FormData();
       formData.append("file", optimizedFile);
 
-      const response = await api.post("/skin/analyze", formData, {
+      const response = await api.post("/skin/analyze-async", formData, {
         headers: {
           "Content-Type": "multipart/form-data",
         },
       });
 
-      if (response.data && response.data.success) {
-        setResult(response.data.analysis);
-        toast.success("Skin analysis completed");
-        fetchHistory();
-      } else {
-        toast.error("Failed to analyze image.");
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Failed to queue skin analysis.");
       }
+
+      const applyResult = (analysisData: SkinAnalysisResult) => {
+        if (!isMountedRef.current) return;
+        setResult(analysisData);
+        toast.success("Skin analysis completed");
+        void fetchHistory();
+      };
+
+      if (response.data.status === "completed" && response.data.result?.analysis) {
+        applyResult(response.data.result.analysis);
+        return;
+      }
+
+      const jobId: string | undefined = response.data.job_id;
+      if (!jobId) {
+        throw new Error("Missing background job identifier.");
+      }
+
+      const startedAt = Date.now();
+      const maxWaitMs = 120_000;
+      let consecutiveErrors = 0;
+
+      const pollJob = async (): Promise<void> => {
+        if (!isMountedRef.current) return;
+        if (Date.now() - startedAt > maxWaitMs) {
+          throw new Error("Skin analysis timed out. Please check your history shortly.");
+        }
+        let job: {
+          status?: string;
+          result?: { analysis?: SkinAnalysisResult };
+          error_message?: string;
+        } | undefined;
+        try {
+          const statusRes = await api.get(`/skin/jobs/${encodeURIComponent(jobId)}`);
+          job = statusRes.data?.data;
+          consecutiveErrors = 0;
+        } catch (pollErr: unknown) {
+          const status = (pollErr as { response?: { status?: number } })?.response?.status;
+          const isTransient = !status || status >= 500 || status === 429;
+          consecutiveErrors += 1;
+          if (!isTransient || consecutiveErrors > 3) {
+            throw pollErr;
+          }
+          await new Promise<void>((resolve, reject) => {
+            if (!isMountedRef.current) return resolve();
+            pollTimerRef.current = window.setTimeout(() => {
+              pollTimerRef.current = null;
+              pollJob().then(resolve).catch(reject);
+            }, 1500 * consecutiveErrors);
+          });
+          return;
+        }
+
+        if (!isMountedRef.current) return;
+        if (!job) {
+          throw new Error("Unable to check skin analysis status.");
+        }
+        if (job.status === "completed" && job.result?.analysis) {
+          applyResult(job.result.analysis);
+          return;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error_message || "Failed to analyze image.");
+        }
+
+        const nextDelayMs = Date.now() - startedAt < 10_000 ? 900 : 1800;
+        await new Promise<void>((resolve, reject) => {
+          if (!isMountedRef.current) return resolve();
+          pollTimerRef.current = window.setTimeout(() => {
+            pollTimerRef.current = null;
+            pollJob().then(resolve).catch(reject);
+          }, nextDelayMs);
+        });
+      };
+
+      await pollJob();
     } catch (error) {
-      const err = error as { response?: { data?: { detail?: string } } };
-      toast.error(
-        err.response?.data?.detail || "An error occurred during skin analysis."
-      );
+      if (isMountedRef.current) {
+        const err = error as { response?: { data?: { detail?: string; message?: string } } };
+        toast.error(
+          err.response?.data?.message ||
+            err.response?.data?.detail ||
+            (error instanceof Error ? error.message : "An error occurred during skin analysis.")
+        );
+      }
     } finally {
-      setIsAnalyzing(false);
+      isSubmittingRef.current = false;
+      if (isMountedRef.current) setIsAnalyzing(false);
     }
   };
 

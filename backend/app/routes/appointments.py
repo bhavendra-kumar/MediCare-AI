@@ -1,11 +1,13 @@
 import asyncio
 import json
+import threading
 from datetime import date as dt_date, datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.config.settings import get_sse_max_connections
 from app.services.appointment_service import (
     acquire_slot_hold,
     book_appointment,
@@ -19,10 +21,14 @@ from app.services.appointment_service import (
 )
 from app.services.notification_history_service import save_notification
 from app.utils.auth_middleware import decode_token_optional, verify_token
-from app.utils.exceptions import ValidationError
+from app.utils.exceptions import AppError, ValidationError
+from app.utils.rate_limiter import rate_limit
 from app.utils.serializer import serialize_document, serialize_list
 
 router = APIRouter()
+
+_sse_lock = threading.Lock()
+_active_sse_connections = 0
 
 
 class AppointmentModel(BaseModel):
@@ -125,11 +131,23 @@ def unhold_slot(
     }
 
 
-@router.get("/stream")
+@router.get("/stream", dependencies=[Depends(rate_limit(20, 60, "sse_stream"))])
 async def appointments_stream(request: Request):
     """Server-Sent Events stream pushing real-time slot and booking changes across all instances."""
+    global _active_sse_connections
     from app.config.settings import get_instance_id
     from app.database.db import slot_events_collection
+
+    max_conn = get_sse_max_connections()
+    with _sse_lock:
+        if _active_sse_connections >= max_conn:
+            raise AppError(
+                "Real-time updates stream is temporarily at capacity.",
+                status_code=503,
+                error_code="SSE_CAPACITY_EXHAUSTED",
+                headers={"Retry-After": "10"},
+            )
+        _active_sse_connections += 1
 
     sub_entry = realtime_hub.subscribe()
     _, queue = sub_entry
@@ -138,6 +156,7 @@ async def appointments_stream(request: Request):
     use_mongo_tail = hasattr(slot_events_collection, "create_index")
 
     async def event_generator():
+        global _active_sse_connections
         nonlocal last_seen_ts
         try:
             initial = json.dumps(
@@ -186,6 +205,8 @@ async def appointments_stream(request: Request):
             pass
         finally:
             realtime_hub.unsubscribe(sub_entry)
+            with _sse_lock:
+                _active_sse_connections = max(0, _active_sse_connections - 1)
 
     return StreamingResponse(
         event_generator(),

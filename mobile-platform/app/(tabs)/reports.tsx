@@ -33,11 +33,19 @@ export default function ReportsScreen() {
     const [analysis, setAnalysis] =
         useState("");
 
+    const [errorMessage, setErrorMessage] =
+        useState("");
+
     const [history, setHistory] = useState<any[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
+    const submittingRef = React.useRef(false);
+    const abortRef = React.useRef<AbortController | null>(null);
 
     useEffect(() => {
         fetchHistory();
+        return () => {
+            abortRef.current?.abort();
+        };
     }, []);
 
     const fetchHistory = async () => {
@@ -55,10 +63,11 @@ export default function ReportsScreen() {
     };
 
     const pickDocument = async () => {
+        if (submittingRef.current || loading) return;
 
         const result =
             await DocumentPicker.getDocumentAsync({
-                type: "*/*",
+                type: ["application/pdf", "image/jpeg", "image/png", "image/webp"],
             });
 
         if (result.canceled) return;
@@ -66,11 +75,14 @@ export default function ReportsScreen() {
         const file =
             result.assets[0];
 
+        if (typeof file.size === "number" && file.size > 20 * 1024 * 1024) {
+            setErrorMessage("File must be smaller than 20 MB.");
+            return;
+        }
+
         const formData = new FormData();
 
         if (Platform.OS === "web") {
-            // On Web, document picker returns a File object or blob
-            // We use the 'file' property if available, or fetch the blob from URI
             if (file.file) {
                 formData.append("file", file.file);
             } else {
@@ -86,7 +98,6 @@ export default function ReportsScreen() {
                     type:
                         file.mimeType ||
                         "image/jpeg",
-    
                     name:
                         file.name ||
                         "report.jpg",
@@ -94,26 +105,24 @@ export default function ReportsScreen() {
             );
         }
 
+        const controller = new AbortController();
+        abortRef.current = controller;
+        submittingRef.current = true;
+        setErrorMessage("");
+
         try {
-
             setLoading(true);
-
-            const response =
-                await uploadReport(
-                    formData
-                );
-
-            setAnalysis(
-                response.analysis
-            );
-            fetchHistory(); // Refresh history after upload
-
-        } catch (error) {
-
-            console.log(error);
-
+            const response = await uploadReport(formData, {
+                signal: controller.signal,
+            });
+            setAnalysis(response?.analysis || "");
+            fetchHistory();
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : "Failed to analyze report.";
+            setErrorMessage(msg);
         } finally {
-
+            submittingRef.current = false;
+            abortRef.current = null;
             setLoading(false);
         }
     };
@@ -126,15 +135,22 @@ export default function ReportsScreen() {
             </Text>
 
             <TouchableOpacity
-                style={styles.uploadButton}
+                style={[styles.uploadButton, loading && { opacity: 0.6 }]}
                 onPress={pickDocument}
+                disabled={loading}
             >
 
                 <Text style={styles.uploadText}>
-                    Upload Report
+                    {loading ? "Analyzing..." : "Upload Report"}
                 </Text>
 
             </TouchableOpacity>
+
+            {errorMessage ? (
+                <Text style={{ color: "#DC2626", marginTop: 12, fontSize: 14 }}>
+                    {errorMessage}
+                </Text>
+            ) : null}
 
             {loading && (
                 <ActivityIndicator

@@ -17,10 +17,15 @@ from app.config.settings import (
     get_job_max_active_per_user,
     get_job_max_attempts,
     get_job_max_queued,
+    get_job_max_runtime_seconds,
 )
 from app.database.db import report_jobs_collection, worker_heartbeats_collection
 from app.services.notification_history_service import save_notification
-from app.services.pdf_service import extract_pdf_text_from_bytes
+from app.services.pdf_service import (
+    PDFExtractionResult,
+    extract_pdf_text_from_bytes,
+    extract_pdf_with_metadata,
+)
 from app.services.report_analysis_service import (
     analyze_medical_report_structured,
     format_report_markdown,
@@ -28,10 +33,14 @@ from app.services.report_analysis_service import (
 from app.services.report_history_service import (
     find_cached_report_by_hash,
     find_extracted_text_by_hash,
+    find_report_by_source_job_id,
     save_report,
 )
 from app.services.skin_analysis_service import analyze_skin_image_bytes
-from app.services.skin_history_service import save_skin_analysis
+from app.services.skin_history_service import (
+    find_skin_by_source_job_id,
+    save_skin_analysis,
+)
 from app.services.storage_service import (
     delete_private_file,
     read_private_file,
@@ -45,13 +54,20 @@ from app.utils.serializer import serialize_document
 
 logger = get_logger("services.report_jobs")
 
-_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="report-job")
+_executor_lock = threading.Lock()
+_JOB_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_queue_stats_lock = threading.Lock()
+_queue_stats_cache: tuple[float, dict[str, Any]] | None = None
+_QUEUE_STATS_TTL_SECONDS = 5.0
 _JOB_TTL_HOURS = 24
 _NON_RETRYABLE_CODES = {
     "OCR_EXTRACTION_FAILED",
     "VALIDATION_ERROR",
+    "PAYLOAD_TOO_LARGE",
     "AI_INVALID_REQUEST",
     "AI_AUTH_ERROR",
+    "AI_NOT_CONFIGURED",
+    "AI_MODEL_UNAVAILABLE",
     "UNAUTHORIZED",
     "FORBIDDEN",
     "NOT_FOUND",
@@ -65,6 +81,25 @@ _RETRYABLE_CODES = {
     "STORAGE_ERROR",
     "AI_MALFORMED_RESPONSE",
 }
+_NON_RETRYABLE_EXCEPTIONS = (TypeError, AttributeError, KeyError)
+
+
+def _get_job_executor() -> ThreadPoolExecutor:
+    global _JOB_EXECUTOR
+    with _executor_lock:
+        if _JOB_EXECUTOR is None:
+            _JOB_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="report-job")
+        return _JOB_EXECUTOR
+
+
+def shutdown_job_executor(*, wait: bool = False) -> None:
+    """Gracefully shut down the lazy inline job executor on API teardown."""
+    global _JOB_EXECUTOR
+    with _executor_lock:
+        executor = _JOB_EXECUTOR
+        _JOB_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait, cancel_futures=not wait)
 
 
 def compute_content_hash(raw_bytes: bytes) -> str:
@@ -90,15 +125,32 @@ def process_report_sync(
     ext: str,
     language: str,
     content_hash: Optional[str] = None,
+    source_job_id: Optional[str] = None,
     progress_cb: Optional[Any] = None,
     ocr_image_fn: Optional[Any] = None,
     ocr_pdf_fn: Optional[Any] = None,
 ) -> dict[str, Any]:
     """
-    Execute the full medical report pipeline with SHA-256 deduplication and OCR reuse.
-    Returns the serialized report response payload.
+    Execute the full medical report pipeline with idempotent source_job_id protection,
+    SHA-256 deduplication (for complete analyses), and OCR reuse.
     """
     file_hash = content_hash or compute_content_hash(raw_bytes)
+
+    if source_job_id:
+        prior = find_report_by_source_job_id(user_email, source_job_id)
+        if prior:
+            report_id = str(prior.get("_id", ""))
+            logger.info("Returning existing report_id=%s for retried job_id=%s", report_id, source_job_id)
+            return {
+                "success": True,
+                "id": report_id,
+                "filename": prior.get("filename") or safe_name,
+                "analysis": prior.get("analysis") or "",
+                "structured_analysis": prior.get("structured_analysis") or {},
+                "file_url": prior.get("file_url") or f"/reports/file/{report_id}",
+                "processing_status": prior.get("processing_status") or "complete",
+                "deduplicated": True,
+            }
 
     cached = find_cached_report_by_hash(user_email, file_hash, language)
     if cached:
@@ -111,6 +163,7 @@ def process_report_sync(
             "analysis": cached.get("analysis") or "",
             "structured_analysis": cached.get("structured_analysis") or {},
             "file_url": cached.get("file_url") or f"/reports/file/{report_id}",
+            "processing_status": cached.get("processing_status") or "complete",
             "deduplicated": True,
         }
 
@@ -118,17 +171,34 @@ def process_report_sync(
         progress_cb("extracting_text", 30)
 
     img_ocr = ocr_image_fn or extract_text_from_image_bytes
-    pdf_ocr = ocr_pdf_fn or extract_pdf_text_from_bytes
+    extraction_meta: Optional[dict[str, Any]] = None
+    normalized_text = ""
 
-    normalized_text = find_extracted_text_by_hash(user_email, file_hash) or ""
+    cached_ocr = find_extracted_text_by_hash(user_email, file_hash)
+    if isinstance(cached_ocr, tuple):
+        normalized_text, extraction_meta = cached_ocr
+    elif isinstance(cached_ocr, str):
+        normalized_text = cached_ocr
+
     if normalized_text:
         logger.info("Reused cached OCR text (len=%d) for cross-language analysis", len(normalized_text))
     else:
         if mime_type == "application/pdf":
-            extracted_text = pdf_ocr(
-                raw_bytes,
-                ocr_fn=img_ocr,
-            )
+            if ocr_pdf_fn is None or ocr_pdf_fn is extract_pdf_text_from_bytes:
+                pdf_res: PDFExtractionResult = extract_pdf_with_metadata(
+                    raw_bytes,
+                    ocr_fn=img_ocr,
+                )
+                extracted_text = pdf_res.text
+                extraction_meta = pdf_res.to_metadata()
+            else:
+                extracted_text = ocr_pdf_fn(
+                    raw_bytes,
+                    ocr_fn=img_ocr,
+                )
+                if isinstance(extracted_text, PDFExtractionResult):
+                    extraction_meta = extracted_text.to_metadata()
+                    extracted_text = extracted_text.text
         else:
             extracted_text = img_ocr(raw_bytes, mime_type=mime_type)
 
@@ -141,8 +211,13 @@ def process_report_sync(
     if progress_cb:
         progress_cb("analyzing_ai", 65)
 
-    structured = analyze_medical_report_structured(normalized_text, language=language)
+    structured = analyze_medical_report_structured(
+        normalized_text,
+        language=language,
+        extraction_meta=extraction_meta,
+    )
     markdown_analysis = format_report_markdown(structured)
+    processing_status = structured.processing_status
 
     if progress_cb:
         progress_cb("saving", 90)
@@ -154,27 +229,51 @@ def process_report_sync(
         category="reports",
     )
 
-    report_id = save_report(
-        user_email,
-        "",
-        markdown_analysis,
-        filename=safe_name,
-        structured_analysis=structured.model_dump(),
-        storage_key=storage_key,
-        mime_type=mime_type,
-        content_hash=file_hash,
-        extracted_text=normalized_text,
-        language=language,
-    )
+    try:
+        report_id = save_report(
+            user_email,
+            "",
+            markdown_analysis,
+            filename=safe_name,
+            structured_analysis=structured.model_dump(),
+            storage_key=storage_key,
+            mime_type=mime_type,
+            content_hash=file_hash,
+            extracted_text=normalized_text,
+            language=language,
+            extraction_metadata=extraction_meta,
+            processing_status=processing_status,
+            source_job_id=source_job_id,
+        )
+    except DuplicateKeyError:
+        _cleanup_job_input(storage_key)
+        existing = find_report_by_source_job_id(user_email, source_job_id or "")
+        if existing:
+            report_id = str(existing.get("_id", ""))
+            return {
+                "success": True,
+                "id": report_id,
+                "filename": existing.get("filename") or safe_name,
+                "analysis": existing.get("analysis") or "",
+                "structured_analysis": existing.get("structured_analysis") or {},
+                "file_url": existing.get("file_url") or f"/reports/file/{report_id}",
+                "processing_status": existing.get("processing_status") or processing_status,
+                "deduplicated": True,
+            }
+        raise
     secure_file_url = f"/reports/file/{report_id}"
 
     save_notification(
         user_email,
-        title="Medical Report Analyzed",
-        body=f"Your report '{safe_name}' has been analyzed and saved.",
+        title="Medical Report Analyzed" if not structured.is_partial else "Medical Report Partially Analyzed",
+        body=(
+            f"Your report '{safe_name}' has been analyzed and saved."
+            if not structured.is_partial
+            else f"Your report '{safe_name}' was partially analyzed. Open it to review which pages or sections were skipped."
+        ),
         notification_type="report",
     )
-    logger.info("Analyzed and saved report_id=%s", report_id)
+    logger.info("Analyzed and saved report_id=%s status=%s", report_id, processing_status)
 
     return {
         "success": True,
@@ -183,6 +282,8 @@ def process_report_sync(
         "analysis": markdown_analysis,
         "structured_analysis": structured.model_dump(),
         "file_url": secure_file_url,
+        "processing_status": processing_status,
+        "is_partial": structured.is_partial,
         "deduplicated": False,
     }
 
@@ -195,9 +296,22 @@ def process_skin_sync(
     mime_type: str,
     ext: str,
     language: str,
+    source_job_id: Optional[str] = None,
     progress_cb: Optional[Any] = None,
 ) -> dict[str, Any]:
-    """Execute skin image screening and persist image in shared storage."""
+    """Execute skin image screening and persist image in shared storage idempotently."""
+    if source_job_id:
+        existing = find_skin_by_source_job_id(user_email, source_job_id)
+        if existing:
+            scan_id = str(existing.get("_id", ""))
+            return {
+                "success": True,
+                "id": scan_id,
+                "image_url": existing.get("image_url") or f"/skin/file/{scan_id}",
+                "analysis": existing.get("analysis") or {},
+                "deduplicated": True,
+            }
+
     if progress_cb:
         progress_cb("analyzing_ai", 50)
 
@@ -214,14 +328,29 @@ def process_skin_sync(
         category="skin",
     )
 
-    scan_id = save_skin_analysis(
-        user_email,
-        "",
-        analysis_dict,
-        storage_key=storage_key,
-        mime_type=mime_type,
-        filename=safe_name,
-    )
+    try:
+        scan_id = save_skin_analysis(
+            user_email,
+            "",
+            analysis_dict,
+            storage_key=storage_key,
+            mime_type=mime_type,
+            filename=safe_name,
+            source_job_id=source_job_id,
+        )
+    except DuplicateKeyError:
+        _cleanup_job_input(storage_key)
+        existing = find_skin_by_source_job_id(user_email, source_job_id or "")
+        if existing:
+            scan_id = str(existing.get("_id", ""))
+            return {
+                "success": True,
+                "id": scan_id,
+                "image_url": existing.get("image_url") or f"/skin/file/{scan_id}",
+                "analysis": existing.get("analysis") or {},
+                "deduplicated": True,
+            }
+        raise
 
     save_notification(
         user_email,
@@ -239,17 +368,28 @@ def process_skin_sync(
     }
 
 
-def _update_job(job_id: str, updates: dict[str, Any], *, worker_id: Optional[str] = None) -> None:
+def _update_job(
+    job_id: str,
+    updates: dict[str, Any],
+    *,
+    worker_id: Optional[str] = None,
+) -> bool:
+    """Update job document; returns True if lease-owned update matched (or mock didn't report count)."""
     try:
         query: dict[str, Any] = {"job_id": job_id}
         if worker_id:
             query["worker_id"] = worker_id
-        report_jobs_collection.update_one(
+        res = report_jobs_collection.update_one(
             query,
             {"$set": {**updates, "updated_at": datetime.now(timezone.utc).isoformat()}},
         )
+        matched = getattr(res, "matched_count", None)
+        if isinstance(matched, int):
+            return matched > 0
+        return True
     except Exception as exc:
         logger.warning("Failed to update job_id=%s: %s", job_id, type(exc).__name__)
+        return False
 
 
 def _count_matching(query: dict[str, Any]) -> int:
@@ -317,10 +457,19 @@ def execute_claimed_job(
 
     stop_hb = threading.Event()
     lease_seconds = get_job_lease_seconds()
+    max_runtime_seconds = get_job_max_runtime_seconds()
+    started_mono = time.monotonic()
 
     def _heartbeat_loop() -> None:
         interval = max(5.0, lease_seconds / 3.0)
         while not stop_hb.wait(interval):
+            if (time.monotonic() - started_mono) >= max_runtime_seconds:
+                logger.warning(
+                    "Job job_id=%s exceeded max runtime (%ds); stopping lease renewal for recovery.",
+                    job_id,
+                    max_runtime_seconds,
+                )
+                return
             renew_job_lease(job_id, worker_id, lease_seconds)
 
     hb_thread = threading.Thread(
@@ -355,6 +504,7 @@ def execute_claimed_job(
                 mime_type=mime_type,
                 ext=ext or ".jpg",
                 language=language,
+                source_job_id=job_id,
                 progress_cb=_on_progress,
             )
         else:
@@ -366,29 +516,41 @@ def execute_claimed_job(
                 ext=ext or ".pdf",
                 language=language,
                 content_hash=content_hash or None,
+                source_job_id=job_id,
                 progress_cb=_on_progress,
             )
 
         elapsed_ms = round((time.perf_counter() - t_start) * 1000, 1)
         runtime_metrics.observe(f"job_{job_type}", elapsed_ms)
-        _update_job(
-            job_id,
-            {
-                "status": "completed",
-                "progress_step": "completed",
-                "progress_pct": 100,
-                "report_id": result["id"],
-                "result": result,
-                "error_code": None,
-                "error_message": None,
-                "lease_until": None,
-                "processing_ms": elapsed_ms,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-            },
-            worker_id=worker_id,
+        owned = (
+            _update_job(
+                job_id,
+                {
+                    "status": "completed",
+                    "progress_step": "completed",
+                    "progress_pct": 100,
+                    "report_id": result["id"],
+                    "processing_status": result.get("processing_status", "complete"),
+                    "result": result,
+                    "error_code": None,
+                    "error_message": None,
+                    "lease_until": None,
+                    "processing_ms": elapsed_ms,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                },
+                worker_id=worker_id,
+            )
+            is not False
         )
-        _cleanup_job_input(input_storage_key)
-        return {"status": "completed", "job_id": job_id, "processing_ms": elapsed_ms}
+        if owned:
+            _cleanup_job_input(input_storage_key)
+        else:
+            logger.warning(
+                "Skipping completion cleanup for job_id=%s because worker=%s no longer owns lease.",
+                job_id,
+                worker_id,
+            )
+        return {"status": "completed" if owned else "lease_lost", "job_id": job_id, "processing_ms": elapsed_ms}
 
     except AppError as exc:
         retryable = exc.error_code in _RETRYABLE_CODES and exc.error_code not in _NON_RETRYABLE_CODES
@@ -403,39 +565,49 @@ def execute_claimed_job(
                 delay_s,
                 exc.error_code,
             )
-            _update_job(
-                job_id,
-                {
-                    "status": "queued",
-                    "progress_step": "retrying",
-                    "progress_pct": 10,
-                    "worker_id": None,
-                    "lease_until": None,
-                    "next_run_at": next_run,
-                    "error_code": exc.error_code,
-                    "error_message": exc.user_message,
-                },
+            owned = (
+                _update_job(
+                    job_id,
+                    {
+                        "status": "queued",
+                        "progress_step": "retrying",
+                        "progress_pct": 10,
+                        "worker_id": None,
+                        "lease_until": None,
+                        "next_run_at": next_run,
+                        "error_code": exc.error_code,
+                        "error_message": exc.user_message,
+                    },
+                    worker_id=worker_id,
+                )
+                is not False
             )
-            return {"status": "retrying", "job_id": job_id, "retry_in_s": delay_s}
+            return {"status": "retrying" if owned else "lease_lost", "job_id": job_id, "retry_in_s": delay_s}
 
         runtime_metrics.inc_error("report_job_failed")
         logger.warning("Job job_id=%s failed permanently [%s]: %s", job_id, exc.error_code, exc.user_message)
-        _update_job(
-            job_id,
-            {
-                "status": "failed",
-                "progress_step": "failed",
-                "progress_pct": 100,
-                "lease_until": None,
-                "error_code": exc.error_code,
-                "error_message": exc.user_message,
-            },
+        owned = (
+            _update_job(
+                job_id,
+                {
+                    "status": "failed",
+                    "progress_step": "failed",
+                    "progress_pct": 100,
+                    "lease_until": None,
+                    "error_code": exc.error_code,
+                    "error_message": exc.user_message,
+                },
+                worker_id=worker_id,
+            )
+            is not False
         )
-        _cleanup_job_input(input_storage_key)
-        return {"status": "failed", "job_id": job_id, "error_code": exc.error_code}
+        if owned:
+            _cleanup_job_input(input_storage_key)
+        return {"status": "failed" if owned else "lease_lost", "job_id": job_id, "error_code": exc.error_code}
 
     except Exception as exc:
-        if attempts < max_attempts:
+        retryable = not isinstance(exc, _NON_RETRYABLE_EXCEPTIONS)
+        if retryable and attempts < max_attempts:
             delay_s = _compute_backoff_seconds(attempts)
             next_run = datetime.now(timezone.utc) + timedelta(seconds=delay_s)
             logger.warning(
@@ -446,36 +618,45 @@ def execute_claimed_job(
                 delay_s,
                 type(exc).__name__,
             )
-            _update_job(
-                job_id,
-                {
-                    "status": "queued",
-                    "progress_step": "retrying",
-                    "progress_pct": 10,
-                    "worker_id": None,
-                    "lease_until": None,
-                    "next_run_at": next_run,
-                    "error_code": "INTERNAL_ERROR",
-                    "error_message": "Temporary error during analysis; retrying automatically.",
-                },
+            owned = (
+                _update_job(
+                    job_id,
+                    {
+                        "status": "queued",
+                        "progress_step": "retrying",
+                        "progress_pct": 10,
+                        "worker_id": None,
+                        "lease_until": None,
+                        "next_run_at": next_run,
+                        "error_code": "INTERNAL_ERROR",
+                        "error_message": "Temporary error during analysis; retrying automatically.",
+                    },
+                    worker_id=worker_id,
+                )
+                is not False
             )
-            return {"status": "retrying", "job_id": job_id, "retry_in_s": delay_s}
+            return {"status": "retrying" if owned else "lease_lost", "job_id": job_id, "retry_in_s": delay_s}
 
         runtime_metrics.inc_error("report_job_failed")
         logger.exception("Unexpected job_id=%s failure: %s", job_id, type(exc).__name__)
-        _update_job(
-            job_id,
-            {
-                "status": "failed",
-                "progress_step": "failed",
-                "progress_pct": 100,
-                "lease_until": None,
-                "error_code": "INTERNAL_ERROR",
-                "error_message": "Analysis failed unexpectedly. Please try again.",
-            },
+        owned = (
+            _update_job(
+                job_id,
+                {
+                    "status": "failed",
+                    "progress_step": "failed",
+                    "progress_pct": 100,
+                    "lease_until": None,
+                    "error_code": "INTERNAL_ERROR",
+                    "error_message": "Analysis failed unexpectedly. Please try again.",
+                },
+                worker_id=worker_id,
+            )
+            is not False
         )
-        _cleanup_job_input(input_storage_key)
-        return {"status": "failed", "job_id": job_id, "error_code": "INTERNAL_ERROR"}
+        if owned:
+            _cleanup_job_input(input_storage_key)
+        return {"status": "failed" if owned else "lease_lost", "job_id": job_id, "error_code": "INTERNAL_ERROR"}
     finally:
         stop_hb.set()
 
@@ -626,15 +807,17 @@ def _submit_generic_job(
                 "content_hash": content_hash,
                 "language": language,
                 "job_type": job_type,
+                "status": {"$in": ["queued", "processing"]},
             }
         )
         if existing_job is None and job_type == "report_analysis":
-            # Backwards compatibility for docs created without job_type
+            # Backwards compatibility for active docs created without job_type
             existing_job = report_jobs_collection.find_one(
                 {
                     "user_id": user_email,
                     "content_hash": content_hash,
                     "language": language,
+                    "status": {"$in": ["queued", "processing"]},
                 }
             )
     if existing_job and existing_job.get("status") in {"queued", "processing"}:
@@ -721,7 +904,7 @@ def _submit_generic_job(
         raise
 
     if get_job_inline_fallback():
-        _JOB_EXECUTOR.submit(_run_report_job_inline, job_doc, raw_bytes)
+        _get_job_executor().submit(_run_report_job_inline, job_doc, raw_bytes)
 
     return {
         "success": True,
@@ -807,11 +990,20 @@ def submit_skin_analysis_job(
     )
 
 
-def get_report_job(user_email: str, job_id: str) -> Optional[dict[str, Any]]:
+def get_report_job(
+    user_email: str,
+    job_id: str,
+    *,
+    expected_job_type: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
     with track_duration("db"):
         doc = report_jobs_collection.find_one({"job_id": job_id, "user_id": user_email})
     if not doc:
         return None
+    if expected_job_type is not None:
+        actual_type = doc.get("job_type") or "report_analysis"
+        if actual_type != expected_job_type:
+            return None
     serialized = serialize_document(doc)
     if serialized:
         serialized.pop("_id", None)
@@ -823,30 +1015,98 @@ def get_report_job(user_email: str, job_id: str) -> Optional[dict[str, Any]]:
     return serialized
 
 
-def get_queue_stats() -> dict[str, Any]:
-    """Return cluster-wide job queue depth and active worker count for observability."""
+def get_queue_stats(*, use_cache: bool = True) -> dict[str, Any]:
+    """Return cluster-wide job queue depth, staleness metrics, and active worker count."""
+    global _queue_stats_cache
+    now_mono = time.monotonic()
+    if use_cache:
+        with _queue_stats_lock:
+            if _queue_stats_cache is not None and (now_mono - _queue_stats_cache[0]) < _QUEUE_STATS_TTL_SECONDS:
+                return dict(_queue_stats_cache[1])
+
+    inline_enabled = get_job_inline_fallback()
+    stats: dict[str, Any] = {
+        "queued": 0,
+        "processing": 0,
+        "failed": 0,
+        "active_workers": 0,
+        "stale_processing": 0,
+        "oldest_queued_age_seconds": 0.0,
+        "worker_stale": False,
+        "max_queued": get_job_max_queued(),
+        "inline_fallback_enabled": inline_enabled,
+    }
     try:
-        queued = _count_matching({"status": "queued"})
-        processing = _count_matching({"status": "processing"})
-        failed = _count_matching({"status": "failed"})
-        active_workers = 0
+        now = datetime.now(timezone.utc)
+        if hasattr(report_jobs_collection, "aggregate"):
+            agg = list(
+                report_jobs_collection.aggregate(
+                    [
+                        {"$match": {"status": {"$in": ["queued", "processing", "failed"]}}},
+                        {
+                            "$group": {
+                                "_id": "$status",
+                                "count": {"$sum": 1},
+                                "oldest_created": {"$min": "$created_at"},
+                                "stale_count": {
+                                    "$sum": {
+                                        "$cond": [
+                                            {
+                                                "$and": [
+                                                    {"$eq": ["$status", "processing"]},
+                                                    {"$lt": ["$lease_until", now]},
+                                                ]
+                                            },
+                                            1,
+                                            0,
+                                        ]
+                                    }
+                                },
+                            }
+                        },
+                    ]
+                )
+            )
+            for row in agg:
+                st = row.get("_id")
+                cnt = int(row.get("count", 0))
+                if st == "queued":
+                    stats["queued"] = cnt
+                    oldest_iso = row.get("oldest_created")
+                    if isinstance(oldest_iso, str) and oldest_iso:
+                        try:
+                            oldest_dt = datetime.fromisoformat(oldest_iso)
+                            if oldest_dt.tzinfo is None:
+                                oldest_dt = oldest_dt.replace(tzinfo=timezone.utc)
+                            stats["oldest_queued_age_seconds"] = round(
+                                max(0.0, (now - oldest_dt).total_seconds()), 1
+                            )
+                        except ValueError:
+                            pass
+                elif st == "processing":
+                    stats["processing"] = cnt
+                    stats["stale_processing"] = int(row.get("stale_count", 0))
+                elif st == "failed":
+                    stats["failed"] = cnt
+        else:
+            stats["queued"] = _count_matching({"status": "queued"})
+            stats["processing"] = _count_matching({"status": "processing"})
+            stats["failed"] = _count_matching({"status": "failed"})
+
         if hasattr(worker_heartbeats_collection, "count_documents"):
-            now = datetime.now(timezone.utc)
-            active_workers = int(worker_heartbeats_collection.count_documents({"expires_at": {"$gt": now}}))
-        return {
-            "queued": queued,
-            "processing": processing,
-            "failed": failed,
-            "active_workers": active_workers,
-            "max_queued": get_job_max_queued(),
-            "inline_fallback_enabled": get_job_inline_fallback(),
-        }
+            stats["active_workers"] = int(
+                worker_heartbeats_collection.count_documents({"expires_at": {"$gt": now}})
+            )
+
+        stats["worker_stale"] = (
+            not inline_enabled
+            and stats["active_workers"] == 0
+            and stats["queued"] > 0
+            and stats["oldest_queued_age_seconds"] > 30.0
+        )
     except Exception:
-        return {
-            "queued": 0,
-            "processing": 0,
-            "failed": 0,
-            "active_workers": 0,
-            "max_queued": get_job_max_queued(),
-            "inline_fallback_enabled": get_job_inline_fallback(),
-        }
+        pass
+
+    with _queue_stats_lock:
+        _queue_stats_cache = (now_mono, dict(stats))
+    return stats

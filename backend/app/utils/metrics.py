@@ -1,4 +1,5 @@
 import contextvars
+import os
 import threading
 import time
 from collections import defaultdict, deque
@@ -8,6 +9,30 @@ from typing import Any, Iterator
 _timing_ctx: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
     "request_timing", default=None
 )
+
+
+def get_process_rss_bytes() -> int:
+    """Return approximate resident memory (RSS) in bytes using stdlib only, or 0 if unavailable."""
+    # Linux (/proc/self/status is accurate and fast on Render/Docker)
+    try:
+        if os.path.exists("/proc/self/status"):
+            with open("/proc/self/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            return int(parts[1]) * 1024
+    except Exception:
+        pass
+    try:
+        import resource  # type: ignore[import-not-found]
+        import sys
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS returns bytes, Linux returns KB
+        return int(usage if sys.platform == "darwin" else usage * 1024)
+    except Exception:
+        return 0
 
 
 class RuntimeMetrics:

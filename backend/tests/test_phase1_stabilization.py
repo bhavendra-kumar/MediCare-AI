@@ -1,0 +1,670 @@
+import asyncio
+import io
+import logging
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import fitz
+from bson import ObjectId
+from fastapi.testclient import TestClient
+from PIL import Image
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+os.environ.setdefault("JWT_SECRET", "test-secret-for-phase1-unit-tests-123456")
+os.environ.setdefault("ENVIRONMENT", "development")
+
+import app.main as main_module  # noqa: E402
+from app import socket_server  # noqa: E402
+from app.routes import appointments as appointments_routes  # noqa: E402
+from app.routes import reports as reports_routes  # noqa: E402
+from app.routes import skin as skin_routes  # noqa: E402
+from app.services import (  # noqa: E402
+    gemini_service,
+    ocr_service,
+    pdf_service,
+    report_analysis_service,
+    report_history_service,
+    report_job_service,
+    skin_history_service,
+    vision_service,
+)
+from app.services.report_analysis_service import (  # noqa: E402
+    LabMeasurement,
+    ReportAnalysisStructured,
+)
+from app.utils.exceptions import AIServiceError, PayloadTooLargeError, ValidationError  # noqa: E402
+from app.utils.file_validation import (  # noqa: E402
+    read_upload_bounded,
+    sanitize_header_filename,
+    validate_upload_bytes,
+)
+from app.utils.jwt_handler import create_token  # noqa: E402
+from app.utils.logging_config import RequestIdFilter, redact_sensitive  # noqa: E402
+from app.utils.rate_limiter import rate_limiter  # noqa: E402
+
+
+def _make_pdf_bytes(pages: list[str]) -> bytes:
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_png_bytes(size=(64, 64)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color=(120, 160, 200)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _FakeUpload:
+    def __init__(self, chunks: list[bytes]):
+        self._chunks = list(chunks)
+        self.read_calls = 0
+        self.closed = False
+
+    async def read(self, size: int = -1) -> bytes:
+        self.read_calls += 1
+        if not self._chunks:
+            return b""
+        return self._chunks.pop(0)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _SimpleUpdateResult:
+    def __init__(self, matched_count: int):
+        self.matched_count = matched_count
+
+
+class _SimpleInsertResult:
+    def __init__(self, inserted_id):
+        self.inserted_id = inserted_id
+
+
+class _SimpleCursor:
+    def __init__(self, docs):
+        self._docs = list(docs)
+
+    def sort(self, key, direction):
+        self._docs.sort(key=lambda d: str(d.get(key, "")), reverse=(direction == -1))
+        return self
+
+    def limit(self, n):
+        self._docs = self._docs[:n]
+        return self
+
+    def __iter__(self):
+        return iter(self._docs)
+
+
+class _SimpleCollection:
+    def __init__(self):
+        self.docs: list[dict] = []
+
+    def _matches(self, doc: dict, query: dict) -> bool:
+        for k, v in query.items():
+            actual = doc.get(k)
+            if isinstance(v, dict):
+                if "$in" in v and actual not in v["$in"]:
+                    return False
+                if "$ne" in v and actual == v["$ne"]:
+                    return False
+            elif actual != v:
+                return False
+        return True
+
+    def find_one(self, query: dict, projection: dict | None = None):
+        for doc in self.docs:
+            if self._matches(doc, query):
+                copy = dict(doc)
+                if projection:
+                    for pk, pv in projection.items():
+                        if pv == 0:
+                            copy.pop(pk, None)
+                return copy
+        return None
+
+    def find(self, query: dict, projection: dict | None = None):
+        matched = []
+        for doc in self.docs:
+            if self._matches(doc, query):
+                copy = dict(doc)
+                if projection:
+                    for pk, pv in projection.items():
+                        if pv == 0:
+                            copy.pop(pk, None)
+                matched.append(copy)
+        return _SimpleCursor(matched)
+
+    def insert_one(self, doc: dict):
+        copy = dict(doc)
+        copy.setdefault("_id", ObjectId())
+        self.docs.append(copy)
+        return _SimpleInsertResult(copy["_id"])
+
+    def update_one(self, query: dict, update: dict):
+        for doc in self.docs:
+            if self._matches(doc, query):
+                if "$set" in update:
+                    doc.update(update["$set"])
+                if "$inc" in update:
+                    for k, v in update["$inc"].items():
+                        doc[k] = doc.get(k, 0) + v
+                return _SimpleUpdateResult(1)
+        return _SimpleUpdateResult(0)
+
+    def count_documents(self, query: dict) -> int:
+        return sum(1 for d in self.docs if self._matches(d, query))
+
+
+class Phase1UploadTests(unittest.TestCase):
+    def test_bounded_upload_stops_early_and_closes_file(self):
+        # 5 chunks of 100 KB; limit is 250 KB -> must abort on chunk 3 and NOT read chunks 4-5
+        chunk = b"a" * (100 * 1024)
+        upload = _FakeUpload([chunk] * 5)
+        with self.assertRaises(PayloadTooLargeError) as ctx:
+            asyncio.run(read_upload_bounded(upload, max_bytes=250 * 1024, chunk_size=100 * 1024))
+        self.assertEqual(ctx.exception.status_code, 413)
+        self.assertEqual(upload.read_calls, 3)
+        self.assertTrue(upload.closed)
+
+    def test_bounded_upload_rejects_empty_file(self):
+        upload = _FakeUpload([])
+        with self.assertRaises(ValidationError):
+            asyncio.run(read_upload_bounded(upload, max_bytes=1024 * 1024))
+        self.assertTrue(upload.closed)
+
+    def test_validate_pdf_rejects_corrupted_and_mismatched_mime(self):
+        with self.assertRaises(ValidationError):
+            validate_upload_bytes(
+                b"%PDF-1.7 corrupted garbage",
+                "bad.pdf",
+                allowed_mimes={"application/pdf"},
+                max_bytes=1024 * 1024,
+            )
+
+        valid_pdf = _make_pdf_bytes(["Hemoglobin 13.5 g/dL Reference 12.0 - 15.5"])
+        with self.assertRaises(ValidationError):
+            validate_upload_bytes(
+                valid_pdf,
+                "report.pdf",
+                allowed_mimes={"application/pdf"},
+                max_bytes=1024 * 1024,
+                declared_content_type="image/png",
+            )
+
+        safe_name, mime, ext = validate_upload_bytes(
+            valid_pdf,
+            "../../evil\"name\r\n.pdf",
+            allowed_mimes={"application/pdf"},
+            max_bytes=1024 * 1024,
+            declared_content_type="application/pdf",
+        )
+        self.assertEqual(mime, "application/pdf")
+        self.assertEqual(ext, ".pdf")
+        self.assertNotIn("..", safe_name)
+        self.assertNotIn("\r", safe_name)
+        self.assertNotIn('"', safe_name)
+
+    def test_validate_image_rejects_oversized_dimensions(self):
+        # MAX_IMAGE_PIXELS has a safe floor of 1,000,000 px -> test with 1100x1100 (1,210,000 px)
+        png = _make_png_bytes((1100, 1100))
+        with patch.dict(os.environ, {"MAX_IMAGE_PIXELS": "1000000"}):
+            with self.assertRaises(ValidationError):
+                validate_upload_bytes(
+                    png,
+                    "big.png",
+                    allowed_mimes={"image/png"},
+                    max_bytes=5 * 1024 * 1024,
+                )
+
+    def test_header_filename_sanitization_and_content_length_413(self):
+        cleaned = sanitize_header_filename('report"\r\nX-Injected:1.pdf')
+        self.assertNotIn("\r", cleaned)
+        self.assertNotIn("\n", cleaned)
+        self.assertNotIn('"', cleaned)
+
+        client = TestClient(main_module.fastapi_app)
+        with patch.dict(os.environ, {"MAX_REQUEST_BODY_MB": "1"}):
+            res = client.post(
+                "/reports/analyze-async",
+                headers={"Content-Length": str(5 * 1024 * 1024)},
+                content=b"",
+            )
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(res.json()["error_code"], "PAYLOAD_TOO_LARGE")
+        self.assertEqual(res.headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_file_download_headers_safe_and_cross_user_denied(self):
+        client = TestClient(main_module.fastapi_app)
+        token_a = create_token({"email": "a@example.com", "user_id": "ua"})
+        token_b = create_token({"email": "b@example.com", "user_id": "ub"})
+        rep_id = str(ObjectId())
+        doc_a = {
+            "_id": ObjectId(rep_id),
+            "user_id": "a@example.com",
+            "filename": 'lab"\r\nreport.pdf',
+            "mime_type": "application/pdf",
+            "storage_key": "gridfs://fake",
+        }
+
+        def fake_get_report(user_email, identifier, **kw):
+            return doc_a if user_email == "a@example.com" and identifier == rep_id else None
+
+        with patch.object(reports_routes, "get_report_by_id", side_effect=fake_get_report), \
+             patch.object(reports_routes, "read_private_file", return_value=b"%PDF-1.4 ok"):
+            ok_res = client.get(
+                f"/reports/file/{rep_id}",
+                headers={"Authorization": f"Bearer {token_a}"},
+            )
+            self.assertEqual(ok_res.status_code, 200)
+            self.assertEqual(ok_res.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(ok_res.headers.get("Cache-Control"), "private, no-store")
+            self.assertNotIn("\r", ok_res.headers.get("Content-Disposition", ""))
+
+            denied = client.get(
+                f"/reports/file/{rep_id}",
+                headers={"Authorization": f"Bearer {token_b}"},
+            )
+            self.assertEqual(denied.status_code, 404)
+
+
+class Phase1PdfAndReportCompletenessTests(unittest.TestCase):
+    def test_pdf_over_limit_tracks_skipped_pages_and_markers(self):
+        pages = [f"Medical Lab Report Page {i} - Glucose {90 + i} mg/dL (70-100)" for i in range(1, 26)]
+        pdf_bytes = _make_pdf_bytes(pages)
+
+        result = pdf_service.extract_pdf_with_metadata(pdf_bytes, max_pages=20)
+        self.assertEqual(result.total_pages, 25)
+        self.assertEqual(len(result.processed_pages), 20)
+        self.assertEqual(result.skipped_pages, [21, 22, 23, 24, 25])
+        self.assertTrue(result.is_truncated)
+        self.assertIn("[Page 1]", result.text)
+        self.assertIn("[Page 20]", result.text)
+        self.assertNotIn("[Page 21]", result.text)
+
+    def test_pdf_empty_and_failed_scanned_pages_tracked(self):
+        # Create a 3-page PDF: text, blank, vector-drawn image page
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "Complete Blood Count Hemoglobin 14.2 g/dL (13.0-17.0)")
+        doc.new_page()  # blank page
+        p3 = doc.new_page()
+        p3.draw_rect(fitz.Rect(50, 50, 200, 200), color=(0, 0, 0))
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        def failing_ocr(_bytes, mime_type="image/jpeg"):
+            raise RuntimeError("OCR boom")
+
+        res = pdf_service.extract_pdf_with_metadata(pdf_bytes, ocr_fn=failing_ocr, max_pages=10)
+        self.assertEqual(res.total_pages, 3)
+        self.assertEqual(res.processed_pages, [1])
+        self.assertIn(2, res.empty_pages)
+        self.assertIn(3, res.scanned_pages)
+        self.assertIn(3, res.failed_pages)
+
+    def test_long_report_chunks_over_five_and_partial_status_on_truncation(self):
+        fake_structured = ReportAnalysisStructured(
+            summary="Summary",
+            simple_explanation="Plain summary",
+            measurements=[
+                LabMeasurement(
+                    test_name="HbA1c",
+                    measured_value="6.8",
+                    unit="%",
+                    reference_range="4.0 - 5.6",
+                    status="High",
+                    category="red_attention",
+                    page_reference="Page 1",
+                ),
+                LabMeasurement(
+                    test_name="Vitamin D",
+                    measured_value="22.5",
+                    unit="ng/mL",
+                    reference_range=None,
+                    status="Indeterminate",
+                    category="yellow_review",
+                    page_reference="Page 2",
+                ),
+            ],
+            disclaimer="Not a diagnosis.",
+        )
+
+        # Create 7 page sections of ~2200 chars each (~15400 chars). With chunk_size=2500, max_chunks=6:
+        # 7 chunks exist -> chunk 7 is unprocessed -> MUST report partial!
+        long_text = "\n\n".join(
+            f"[Page {i}]\n" + ("Lab measurement line value 12.3 mg/dL (10.0-15.0)\n" * 45)
+            for i in range(1, 8)
+        )
+        with patch.dict(os.environ, {"REPORT_CHUNK_SIZE": "2500", "REPORT_MAX_CHUNKS": "6"}), \
+             patch.object(report_analysis_service, "generate_text", return_value="Extracted data"), \
+             patch.object(report_analysis_service, "generate_structured_output", return_value=fake_structured):
+            out = report_analysis_service.analyze_medical_report_structured(long_text, language="en")
+
+        self.assertEqual(out.processing_status, "partial")
+        self.assertTrue(out.is_partial)
+        self.assertTrue(out.is_text_truncated)
+        self.assertGreater(out.total_chunks, 6)
+        self.assertEqual(out.chunks_processed, 6)
+        self.assertTrue(any("not processed" in w.lower() for w in out.partial_warnings))
+
+        # Preserve decimals, units, HIGH/LOW, missing range -> yellow, page reference
+        self.assertEqual(out.red_attention[0].measured_value, "6.8")
+        self.assertEqual(out.red_attention[0].unit, "%")
+        self.assertEqual(out.red_attention[0].page_reference, "Page 1")
+        self.assertEqual(out.yellow_review[0].category, "yellow_review")
+        self.assertIsNone(out.yellow_review[0].reference_range)
+
+        md = report_analysis_service.format_report_markdown(out)
+        self.assertIn("Partial Processing Notice", md)
+        self.assertIn("(Page 1)", md)
+
+    def test_single_chunk_failure_yields_partial_not_full_abort(self):
+        fake_structured = ReportAnalysisStructured(
+            summary="Partial summary",
+            simple_explanation="Simple",
+            measurements=[],
+            disclaimer="Not a diagnosis.",
+        )
+        long_text = "\n\n".join(
+            f"[Page {i}]\n" + ("Lab entry 5.5 mg/dL (4.0-6.0)\n" * 90)
+            for i in range(1, 5)
+        )
+        call_count = {"n": 0}
+
+        def flaky_summarize(_chunk, idx, _total):
+            call_count["n"] += 1
+            if idx == 2:
+                raise RuntimeError("Transient chunk failure")
+            return f"Part {idx} extracted"
+
+        with patch.dict(os.environ, {"REPORT_CHUNK_SIZE": "2500", "REPORT_MAX_CHUNKS": "10"}), \
+             patch.object(report_analysis_service, "_summarize_chunk", side_effect=flaky_summarize), \
+             patch.object(report_analysis_service, "generate_structured_output", return_value=fake_structured):
+            out = report_analysis_service.analyze_medical_report_structured(long_text, language="en")
+
+        self.assertEqual(out.processing_status, "partial")
+        self.assertEqual(out.chunks_failed, 1)
+        self.assertGreaterEqual(out.chunks_processed, 2)
+        self.assertTrue(any("failed during extraction" in w.lower() for w in out.partial_warnings))
+
+    def test_partial_report_not_returned_as_complete_cache_hit(self):
+        col = _SimpleCollection()
+        with patch.object(report_history_service, "reports_collection", col):
+            report_history_service.save_report(
+                "u@example.com",
+                "",
+                "Partial analysis",
+                filename="long.pdf",
+                content_hash="hash-123",
+                language="en",
+                processing_status="partial",
+                extraction_metadata={"is_truncated": True, "failed_pages": []},
+                extracted_text="truncated text",
+            )
+            self.assertIsNone(
+                report_history_service.find_cached_report_by_hash("u@example.com", "hash-123", "en")
+            )
+            self.assertIsNone(
+                report_history_service.find_extracted_text_by_hash("u@example.com", "hash-123")
+            )
+
+
+class Phase1WorkerReliabilityTests(unittest.TestCase):
+    def test_lease_takeover_prevents_old_worker_from_overwriting_or_deleting_input(self):
+        jobs = _SimpleCollection()
+        jobs.insert_one(
+            {
+                "job_id": "job-fence-1",
+                "job_type": "report_analysis",
+                "user_id": "u@example.com",
+                "filename": "report.pdf",
+                "mime_type": "application/pdf",
+                "ext": ".pdf",
+                "language": "en",
+                "content_hash": "h1",
+                "input_storage_key": "gridfs://shared-input",
+                "status": "processing",
+                "worker_id": "worker-B",  # Worker B reclaimed after lease expiry!
+                "attempts": 2,
+                "max_attempts": 3,
+            }
+        )
+        cleaned: list[str] = []
+        stale_job_doc = dict(jobs.docs[0], worker_id="worker-A", attempts=1)
+
+        with patch.object(report_job_service, "report_jobs_collection", jobs), \
+             patch.object(report_job_service, "_cleanup_job_input", side_effect=cleaned.append), \
+             patch.object(
+                 report_job_service,
+                 "process_report_sync",
+                 side_effect=AIServiceError("boom", status_code=503, error_code="AI_SERVICE_UNAVAILABLE"),
+             ):
+            res = report_job_service.execute_claimed_job(
+                stale_job_doc, worker_id="worker-A", raw_bytes_override=b"pdf"
+            )
+
+        self.assertEqual(res["status"], "lease_lost")
+        self.assertEqual(jobs.docs[0]["worker_id"], "worker-B")
+        self.assertEqual(jobs.docs[0]["status"], "processing")
+        self.assertEqual(cleaned, [])
+
+    def test_source_job_id_prevents_duplicate_report_on_retry(self):
+        reports = _SimpleCollection()
+        with patch.object(report_history_service, "reports_collection", reports):
+            rid = report_history_service.save_report(
+                "u@example.com",
+                "",
+                "Saved analysis",
+                filename="lab.pdf",
+                content_hash="abc",
+                language="en",
+                source_job_id="job-idem-1",
+            )
+            res = report_job_service.process_report_sync(
+                user_email="u@example.com",
+                raw_bytes=b"bytes",
+                safe_name="lab.pdf",
+                mime_type="application/pdf",
+                ext=".pdf",
+                language="en",
+                source_job_id="job-idem-1",
+            )
+        self.assertTrue(res["deduplicated"])
+        self.assertEqual(res["id"], rid)
+        self.assertEqual(len(reports.docs), 1)
+
+    def test_cross_type_job_status_returns_404(self):
+        jobs = _SimpleCollection()
+        jobs.insert_one(
+            {
+                "job_id": "job-report-only",
+                "job_type": "report_analysis",
+                "user_id": "alice@example.com",
+                "status": "queued",
+            }
+        )
+        token = create_token({"email": "alice@example.com", "user_id": "ua"})
+        client = TestClient(main_module.fastapi_app)
+        with patch.object(report_job_service, "report_jobs_collection", jobs):
+            ok = client.get("/reports/jobs/job-report-only", headers={"Authorization": f"Bearer {token}"})
+            wrong = client.get("/skin/jobs/job-report-only", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(wrong.status_code, 404)
+
+    def test_queue_stats_detects_stale_worker(self):
+        class _FakeAggCol:
+            def aggregate(self, _pipeline):
+                old_ts = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+                return [
+                    {"_id": "queued", "count": 2, "oldest_created": old_ts, "stale_count": 0},
+                    {"_id": "processing", "count": 1, "oldest_created": old_ts, "stale_count": 1},
+                ]
+
+        class _ZeroWorkers:
+            def count_documents(self, _q):
+                return 0
+
+        with patch.dict(os.environ, {"JOB_INLINE_FALLBACK": "false"}), \
+             patch.object(report_job_service, "report_jobs_collection", _FakeAggCol()), \
+             patch.object(report_job_service, "worker_heartbeats_collection", _ZeroWorkers()):
+            stats = report_job_service.get_queue_stats(use_cache=False)
+
+        self.assertEqual(stats["queued"], 2)
+        self.assertEqual(stats["stale_processing"], 1)
+        self.assertTrue(stats["worker_stale"])
+        self.assertGreaterEqual(stats["oldest_queued_age_seconds"], 100.0)
+
+
+class Phase1SecurityAndReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        rate_limiter.reset()
+
+    def test_log_redaction_covers_msg_and_args(self):
+        filt = RequestIdFilter()
+        rec = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="token=%s pwd=%s otp=%s key=%s",
+            args=(
+                "eyJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImFAYi5jb20ifQ.sig123456",
+                "password=SuperSecretValue!",
+                "otp=123456",
+                "AIzaSyD1234567890123456789012345",
+            ),
+            exc_info=None,
+        )
+        filt.filter(rec)
+        rendered = rec.getMessage()
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", rendered)
+        self.assertNotIn("SuperSecretValue!", rendered)
+        self.assertNotIn("123456", rendered)
+        self.assertNotIn("AIzaSyD", rendered)
+        self.assertIn("[REDACTED", redact_sensitive("mongodb+srv://user:pass@cluster.example.com/db"))
+
+    def test_socketio_disabled_by_default_and_rejects_unauth_when_enabled(self):
+        with patch.dict(os.environ, {"ENABLE_SOCKET_IO": "false"}):
+            allowed = asyncio.run(socket_server.connect("sid-1", {}, None))
+            self.assertFalse(allowed)
+
+        with patch.dict(os.environ, {"ENABLE_SOCKET_IO": "true"}):
+            unauth = asyncio.run(socket_server.connect("sid-2", {}, None))
+            self.assertFalse(unauth)
+
+            token = create_token({"email": "u@example.com", "user_id": "u1"})
+            with patch.object(socket_server.sio, "save_session", return_value=None):
+                ok = asyncio.run(socket_server.connect("sid-3", {}, {"token": token}))
+            self.assertTrue(ok)
+
+    def test_socketio_rejects_oversized_message(self):
+        emitted: list[tuple[str, dict]] = []
+
+        async def fake_emit(event, data, to=None):
+            emitted.append((event, data))
+
+        async def fake_get_session(_sid):
+            return {"email": "u@example.com", "ip": "127.0.0.1"}
+
+        with patch.dict(os.environ, {"ENABLE_SOCKET_IO": "true"}), \
+             patch.object(socket_server.sio, "get_session", side_effect=fake_get_session), \
+             patch.object(socket_server.sio, "emit", side_effect=fake_emit):
+            asyncio.run(socket_server.ai_message("sid-3", {"message": "x" * 5000}))
+        self.assertTrue(emitted and emitted[0][0] == "ai_error")
+
+    def test_metrics_protected_by_token_and_in_production(self):
+        client = TestClient(main_module.fastapi_app)
+        with patch.dict(os.environ, {"METRICS_TOKEN": "s3cr3t-metrics-token"}):
+            denied = client.get("/metrics")
+            self.assertEqual(denied.status_code, 403)
+            ok = client.get("/metrics", headers={"Authorization": "Bearer s3cr3t-metrics-token"})
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn("medicare_process_rss_bytes", ok.text)
+            self.assertIn("medicare_worker_stale", ok.text)
+
+        with patch.dict(os.environ, {"METRICS_TOKEN": ""}), \
+             patch.object(main_module, "is_production", return_value=True):
+            blocked = client.get("/metrics")
+            self.assertEqual(blocked.status_code, 403)
+
+    def test_sse_connection_cap_returns_503(self):
+        client = TestClient(main_module.fastapi_app)
+        with patch.dict(os.environ, {"SSE_MAX_CONNECTIONS": "1"}):
+            appointments_routes._active_sse_connections = 1
+            try:
+                res = client.get("/appointments/stream")
+                self.assertEqual(res.status_code, 503)
+                self.assertEqual(res.json()["error_code"], "SSE_CAPACITY_EXHAUSTED")
+            finally:
+                appointments_routes._active_sse_connections = 0
+
+    def test_gemini_error_classification_retry_after_and_404_skip(self):
+        # False-positive digits must not classify as invalid_request
+        self.assertEqual(
+            gemini_service._classify_error(RuntimeError("payload processed 4000 bytes successfully")),
+            "unknown",
+        )
+
+        class _Resp429(Exception):
+            status_code = 429
+            headers = {"Retry-After": "12"}
+
+        self.assertEqual(gemini_service._classify_error(_Resp429("rate limited")), "rate_limit")
+        self.assertEqual(gemini_service._extract_retry_after_seconds(_Resp429("rate limited")), 12)
+
+        calls: list[str] = []
+
+        class _Client429:
+            class interactions:
+                @staticmethod
+                def create(**kw):
+                    calls.append(kw["model"])
+                    raise _Resp429("quota")
+
+        with patch.object(gemini_service, "get_genai_client", return_value=_Client429()), \
+             patch.object(gemini_service, "get_model_chain", return_value=["m1", "m2"]), \
+             patch.object(gemini_service, "get_gemini_max_retries", return_value=3), \
+             patch.object(gemini_service, "get_cooled_down_models", return_value=set()), \
+             patch.object(gemini_service, "_record_model_failure"), \
+             patch.object(gemini_service, "acquire_ai_slot") as slot_mock:
+            slot_mock.return_value.__enter__.return_value = {"backend": "local"}
+            slot_mock.return_value.__exit__.return_value = False
+            with self.assertRaises(AIServiceError) as ctx:
+                gemini_service._run_interaction("hello")
+        # Should stop after 1 pass (not 3 rounds = 6 calls!) because Retry-After > 3s
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(ctx.exception.error_code, "AI_RATE_LIMITED")
+        self.assertEqual((ctx.exception.headers or {}).get("Retry-After"), "12")
+
+    def test_vision_and_tesseract_timeouts_passed(self):
+        mock_vision = MagicMock()
+        mock_vision.text_detection.side_effect = TimeoutError("vision timeout")
+        png = _make_png_bytes()
+
+        with patch.object(vision_service, "_client_initialized", True), \
+             patch.object(vision_service, "client", mock_vision), \
+             patch.object(vision_service, "generate_multimodal_text", side_effect=RuntimeError("gemini down")), \
+             patch.object(ocr_service.pytesseract, "image_to_string", return_value="WBC 7.2") as tess_mock:
+            text = vision_service.extract_text_from_image_bytes(png, mime_type="image/png")
+
+        self.assertEqual(text, "WBC 7.2")
+        self.assertEqual(mock_vision.text_detection.call_args.kwargs.get("timeout"), 15.0)
+        self.assertEqual(tess_mock.call_args.kwargs.get("timeout"), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

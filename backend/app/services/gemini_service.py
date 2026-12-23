@@ -53,12 +53,12 @@ logger = get_logger("services.gemini")
 
 T = TypeVar("T", bound=BaseModel)
 
+_client_lock = threading.Lock()
 _cached_client: Optional[genai.Client] = None
 _cached_key: str = ""
 _cached_timeout_ms: int = 0
 _cooldown_lock = threading.Lock()
 _model_cooldowns: dict[str, float] = {}
-_AI_SEMAPHORE = threading.BoundedSemaphore(value=8)
 
 _FAST_MODEL_PREFERENCE = [
     "gemini-3.5-flash-lite",
@@ -110,7 +110,7 @@ def get_model_chain(
 
 
 def get_genai_client() -> genai.Client:
-    """Return a configured google-genai Client using backend/.env credentials."""
+    """Return a configured google-genai Client using backend/.env credentials (thread-safe)."""
     global _cached_client, _cached_key, _cached_timeout_ms
 
     api_key = get_gemini_api_key()
@@ -122,31 +122,81 @@ def get_genai_client() -> genai.Client:
         )
 
     timeout_ms = int(get_gemini_timeout_seconds() * 1000)
-    if _cached_client is None or _cached_key != api_key or _cached_timeout_ms != timeout_ms:
-        _cached_client = genai.Client(
-            api_key=api_key,
-            http_options={
-                "timeout": timeout_ms,
-                "retry_options": {"attempts": 1},
-            },
-        )
-        _cached_key = api_key
-        _cached_timeout_ms = timeout_ms
+    with _client_lock:
+        if _cached_client is None or _cached_key != api_key or _cached_timeout_ms != timeout_ms:
+            _cached_client = genai.Client(
+                api_key=api_key,
+                http_options={
+                    "timeout": timeout_ms,
+                    "retry_options": {"attempts": 1},
+                },
+            )
+            _cached_key = api_key
+            _cached_timeout_ms = timeout_ms
+        return _cached_client
 
-    return _cached_client
+
+_HTTP_STATUS_RE = re.compile(r"\b(400|401|403|404|429|500|502|503|504)\b")
+_RETRY_AFTER_RE = re.compile(r"retry[-_\s]*after\s*[:=]\s*[\"']?(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def _extract_status_code(exc: Exception) -> Optional[int]:
+    for attr in ("status_code", "code", "http_status"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int) and 100 <= val <= 599:
+            return val
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        code = getattr(resp, "status_code", None)
+        if isinstance(code, int) and 100 <= code <= 599:
+            return code
+    return None
+
+
+def _extract_retry_after_seconds(exc: Exception) -> Optional[int]:
+    """Extract Retry-After delay (in seconds) from provider response headers or message."""
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else getattr(exc, "headers", None)
+    if headers and hasattr(headers, "get"):
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if raw is not None:
+            try:
+                return max(1, min(300, int(float(str(raw).strip()))))
+            except ValueError:
+                pass
+    match = _RETRY_AFTER_RE.search(str(exc))
+    if match:
+        try:
+            return max(1, min(300, int(float(match.group(1)))))
+        except ValueError:
+            pass
+    return None
 
 
 def _classify_error(exc: Exception) -> str:
     if isinstance(exc, ValueError) and "empty response" in str(exc).lower():
         return "malformed_response"
-    msg = f"{type(exc).__name__} {exc}".lower()
-    if any(m in msg for m in ("api_key_invalid", "api key not valid", "permission_denied", "unauthenticated", "401")):
+
+    status_code = _extract_status_code(exc)
+    if status_code in (401, 403):
         return "auth"
-    if any(m in msg for m in ("400", "invalid_argument", "bad request")):
+    if status_code == 400:
         return "invalid_request"
-    if any(m in msg for m in ("429", "rate limit", "ratelimit", "quota", "resource_exhausted")):
+    if status_code == 404:
+        return "unavailable_model"
+    if status_code == 429:
         return "rate_limit"
-    if any(m in msg for m in ("404", "not found", "no longer available", "unsupported")):
+    if status_code in (500, 502, 503, 504):
+        return "transient"
+
+    msg = f"{type(exc).__name__} {exc}".lower()
+    if any(m in msg for m in ("api_key_invalid", "api key not valid", "permission_denied", "unauthenticated")):
+        return "auth"
+    if any(m in msg for m in ("invalid_argument", "bad request")):
+        return "invalid_request"
+    if any(m in msg for m in ("rate limit", "ratelimit", "quota", "resource_exhausted")):
+        return "rate_limit"
+    if any(m in msg for m in ("not found", "no longer available", "unsupported model")):
         return "unavailable_model"
     if any(
         m in msg
@@ -156,14 +206,27 @@ def _classify_error(exc: Exception) -> str:
             "apitimeouterror",
             "apiconnectionerror",
             "connecterror",
-            "connection",
+            "connection reset",
             "remoteprotocol",
-            "503",
-            "500",
-            "unavailable",
+            "service_unavailable",
+            "temporarily unavailable",
         )
     ):
         return "transient"
+
+    m_code = _HTTP_STATUS_RE.search(str(exc))
+    if m_code:
+        code = int(m_code.group(1))
+        if code in (401, 403):
+            return "auth"
+        if code == 400:
+            return "invalid_request"
+        if code == 404:
+            return "unavailable_model"
+        if code == 429:
+            return "rate_limit"
+        if code in (500, 502, 503, 504):
+            return "transient"
     return "unknown"
 
 
@@ -250,15 +313,24 @@ def _run_interaction(
     preferred_model: Optional[str] = None,
     task_type: str = "general",
 ) -> str:
-    """Execute an Interactions API request with controlled concurrency, bounded retries, and model fallback."""
+    """Execute an Interactions API request with controlled concurrency, Retry-After respect, and safe fallback."""
     client = get_genai_client()
     all_models = get_model_chain(preferred_model, task_type=task_type)
     max_rounds = get_gemini_max_retries()
     attempt_errors: list[tuple[str, str, str]] = []
+    permanently_skipped: set[str] = set()
+    retry_after_hint: Optional[int] = None
 
     with acquire_ai_slot(lease_ttl_seconds=max(30.0, get_gemini_timeout_seconds() * 3)):
         for round_idx in range(max_rounds):
-            candidates = _prioritize_healthy_models(all_models) if round_idx == 0 else all_models
+            candidates = [
+                m for m in _prioritize_healthy_models(all_models)
+                if m not in permanently_skipped
+            ]
+            if not candidates:
+                break
+
+            all_rate_limited_this_round = True
             for model_name in candidates:
                 t_call = time.perf_counter()
                 try:
@@ -318,14 +390,31 @@ def _run_interaction(
                             detail=_summarize_attempt_errors(attempt_errors),
                         ) from exc
 
+                    if error_kind == "unavailable_model":
+                        permanently_skipped.add(model_name)
+
+                    if error_kind == "rate_limit":
+                        ra = _extract_retry_after_seconds(exc)
+                        if ra is not None:
+                            retry_after_hint = max(retry_after_hint or 0, ra)
+                    else:
+                        all_rate_limited_this_round = False
+
                     _record_model_failure(model_name, error_kind)
 
+            # Avoid hammering Gemini when every model is rate-limited with a long Retry-After window
+            if all_rate_limited_this_round and retry_after_hint and retry_after_hint > 3:
+                break
+
             if round_idx < max_rounds - 1:
-                # Exponential backoff with jitter
+                if all_rate_limited_this_round:
+                    break
                 delay = min(2.0, 0.35 * (2 ** round_idx) + random.uniform(0.05, 0.2))
                 time.sleep(delay)
 
     agg_err = _select_aggregate_error(attempt_errors)
+    if agg_err.error_code == "AI_RATE_LIMITED" and retry_after_hint:
+        agg_err.headers = {"Retry-After": str(retry_after_hint)}
     logger.error("All Gemini fallback attempts failed [%s]: %s", agg_err.error_code, str(agg_err))
     raise agg_err
 

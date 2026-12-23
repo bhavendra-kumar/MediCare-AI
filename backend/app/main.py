@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import threading
 import time
 import uuid
@@ -15,7 +16,11 @@ from app.config.settings import (
     get_cors_origin_regex,
     get_cors_origins,
     get_instance_id,
+    get_max_request_body_bytes,
+    get_metrics_token,
     get_shutdown_grace_seconds,
+    is_production,
+    is_socket_io_enabled,
 )
 from app.database.db import check_db_health, close_db_client
 from app.database.indexes import ensure_indexes
@@ -28,13 +33,14 @@ from app.routes.notifications import router as notifications_router
 from app.routes.reports import router as reports_router
 from app.routes.skin import router as skin_router
 from app.services.ai_capacity_service import get_ai_capacity_status
-from app.services.report_job_service import get_queue_stats
+from app.services.report_job_service import get_queue_stats, shutdown_job_executor
 from app.services.storage_service import get_storage_status
 from app.socket_server import sio
 from app.utils.exceptions import AppError
 from app.utils.logging_config import configure_logging, get_logger, request_id_ctx
 from app.utils.metrics import (
     end_request_timing,
+    get_process_rss_bytes,
     runtime_metrics,
     start_request_timing,
 )
@@ -71,6 +77,19 @@ async def lifespan(_app: FastAPI):
                 break
             await asyncio.sleep(0.25)
         logger.info("Shutting down MediCare AI backend instance_id=%s cleanly.", INSTANCE_ID)
+        shutdown_job_executor(wait=False)
+        for mod_name, attr in (
+            ("app.routes.auth", "_http_session"),
+            ("app.services.storage_service", "_http_session"),
+            ("app.utils.firebase_auth", "_session"),
+        ):
+            try:
+                mod = __import__(mod_name, fromlist=[attr])
+                sess = getattr(mod, attr, None)
+                if sess is not None and hasattr(sess, "close"):
+                    sess.close()
+            except Exception:
+                pass
         close_redis_client()
         close_db_client()
 
@@ -103,16 +122,55 @@ async def request_context_middleware(request: Request, call_next):
     runtime_metrics.inc_active()
     status_code = 500
     try:
+        content_length = request.headers.get("content-length")
+        if content_length and request.method in {"POST", "PUT", "PATCH"}:
+            try:
+                declared_bytes = int(content_length)
+            except ValueError:
+                declared_bytes = 0
+            max_body_bytes = get_max_request_body_bytes()
+            if declared_bytes > max_body_bytes:
+                end_request_timing(timing_token)
+                max_mb = max(1, max_body_bytes // (1024 * 1024))
+                return JSONResponse(
+                    status_code=413,
+                    headers={
+                        "X-Request-ID": req_id,
+                        "X-Instance-ID": INSTANCE_ID,
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                    content={
+                        "success": False,
+                        "error_code": "PAYLOAD_TOO_LARGE",
+                        "message": f"Request body exceeds maximum allowed size of {max_mb} MB.",
+                        "detail": f"Request body exceeds maximum allowed size of {max_mb} MB.",
+                    },
+                )
+
         response = await call_next(request)
         status_code = response.status_code
         response.headers["X-Request-ID"] = req_id
         response.headers["X-Instance-ID"] = INSTANCE_ID
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
         timings = end_request_timing(timing_token)
         total_ms = timings.get("total_ms", 0.0)
         runtime_metrics.observe("http_request", total_ms)
         response.headers["X-Process-Time-Ms"] = str(total_ms)
         server_timing = [f"app;dur={total_ms}"]
-        for stage in ("db", "ai", "ocr", "auth"):
+        for stage in (
+            "db",
+            "ai",
+            "ocr",
+            "ocr_vision",
+            "ocr_gemini",
+            "ocr_tesseract",
+            "pdf_extract",
+            "upload_read",
+            "upload_validate",
+            "auth",
+        ):
             if stage in timings:
                 server_timing.append(f"{stage};dur={timings[stage]}")
         response.headers["Server-Timing"] = ", ".join(server_timing)
@@ -248,15 +306,35 @@ def health_check(details: bool = False):
 
 
 @fastapi_app.get("/metrics", include_in_schema=False)
-def prometheus_metrics():
-    """Prometheus-compatible metrics exposition for autoscaling and monitoring."""
+def prometheus_metrics(request: Request):
+    """Prometheus-compatible metrics exposition, optionally protected by METRICS_TOKEN."""
+    expected_token = get_metrics_token()
+    if expected_token:
+        provided = (request.headers.get("X-Metrics-Token") or "").strip()
+        if not provided:
+            auth_h = (request.headers.get("Authorization") or "").strip()
+            if auth_h.lower().startswith("bearer "):
+                provided = auth_h[7:].strip()
+        if not provided or not secrets.compare_digest(provided, expected_token):
+            return JSONResponse(status_code=403, content={"success": False, "message": "Forbidden"})
+    elif is_production():
+        return JSONResponse(status_code=403, content={"success": False, "message": "Metrics disabled"})
+
     snap = runtime_metrics.snapshot()
     queue = get_queue_stats()
     ai_cap = get_ai_capacity_status()
+    redis_health = check_redis_health()
+    rss_bytes = get_process_rss_bytes()
     lines = [
         "# HELP medicare_instance_draining Whether this backend instance is draining traffic.",
         "# TYPE medicare_instance_draining gauge",
         f'medicare_instance_draining{{instance="{INSTANCE_ID}"}} {1 if _draining else 0}',
+        "# HELP medicare_process_rss_bytes Resident memory usage in bytes.",
+        "# TYPE medicare_process_rss_bytes gauge",
+        f'medicare_process_rss_bytes{{instance="{INSTANCE_ID}"}} {rss_bytes}',
+        "# HELP medicare_redis_connected Whether shared Redis is currently connected.",
+        "# TYPE medicare_redis_connected gauge",
+        f'medicare_redis_connected{{instance="{INSTANCE_ID}"}} {1 if redis_health.get("connected") else 0}',
         "# HELP medicare_active_requests In-flight HTTP requests on this instance.",
         "# TYPE medicare_active_requests gauge",
         f'medicare_active_requests{{instance="{INSTANCE_ID}"}} {snap.get("active_requests", 0)}',
@@ -265,6 +343,15 @@ def prometheus_metrics():
         f'medicare_job_queue_depth{{status="queued"}} {queue.get("queued", 0)}',
         f'medicare_job_queue_depth{{status="processing"}} {queue.get("processing", 0)}',
         f'medicare_job_queue_depth{{status="failed"}} {queue.get("failed", 0)}',
+        "# HELP medicare_oldest_queued_age_seconds Age of oldest queued job in seconds.",
+        "# TYPE medicare_oldest_queued_age_seconds gauge",
+        f'medicare_oldest_queued_age_seconds {queue.get("oldest_queued_age_seconds", 0.0)}',
+        "# HELP medicare_stale_processing_jobs Processing jobs whose lease has expired.",
+        "# TYPE medicare_stale_processing_jobs gauge",
+        f'medicare_stale_processing_jobs {queue.get("stale_processing", 0)}',
+        "# HELP medicare_worker_stale Whether queued jobs are waiting with no live worker.",
+        "# TYPE medicare_worker_stale gauge",
+        f'medicare_worker_stale {1 if queue.get("worker_stale") else 0}',
         "# HELP medicare_active_workers Live background worker processes.",
         "# TYPE medicare_active_workers gauge",
         f'medicare_active_workers {queue.get("active_workers", 0)}',
@@ -300,4 +387,4 @@ def home():
     return {"message": "MediCare AI Backend Running"}
 
 
-app = socketio.ASGIApp(sio, fastapi_app)
+app = socketio.ASGIApp(sio, fastapi_app) if is_socket_io_enabled() else fastapi_app

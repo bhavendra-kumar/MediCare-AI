@@ -12,12 +12,15 @@ export const ENDPOINTS = {
 
   REPORTS: {
     ANALYZE: "/reports/analyze",
-    UPLOAD: "/reports/upload",
+    ANALYZE_ASYNC: "/reports/analyze-async",
+    JOB_STATUS: (jobId: string) => `/reports/jobs/${encodeURIComponent(jobId)}`,
     HISTORY: "/reports/history",
   },
 
   SKIN: {
     ANALYZE: "/skin/analyze",
+    ANALYZE_ASYNC: "/skin/analyze-async",
+    JOB_STATUS: (jobId: string) => `/skin/jobs/${encodeURIComponent(jobId)}`,
     HISTORY: "/skin/history",
   },
 

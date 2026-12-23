@@ -33,6 +33,7 @@ from app.services.report_job_service import (
     release_job_on_shutdown,
 )
 from app.utils.logging_config import configure_logging, get_logger
+from app.utils.metrics import get_process_rss_bytes
 from app.utils.redis_client import close_redis_client
 
 configure_logging()
@@ -42,6 +43,7 @@ _stop_event = threading.Event()
 _in_flight_lock = threading.Lock()
 _in_flight_jobs: set[str] = set()
 _jobs_processed = 0
+_last_error_at: str | None = None
 
 
 def _handle_signal(signum, _frame) -> None:
@@ -54,6 +56,7 @@ def _publish_heartbeat(worker_id: str, concurrency: int) -> None:
     with _in_flight_lock:
         active = len(_in_flight_jobs)
         processed = _jobs_processed
+        last_err = _last_error_at
     try:
         worker_heartbeats_collection.update_one(
             {"worker_id": worker_id},
@@ -65,6 +68,8 @@ def _publish_heartbeat(worker_id: str, concurrency: int) -> None:
                     "concurrency": concurrency,
                     "active_jobs": active,
                     "jobs_processed": processed,
+                    "rss_bytes": get_process_rss_bytes(),
+                    "last_error_at": last_err,
                     "updated_at": now.isoformat(),
                     "expires_at": now + timedelta(seconds=30),
                 }

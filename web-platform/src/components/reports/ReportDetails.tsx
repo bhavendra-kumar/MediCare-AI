@@ -14,7 +14,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { toast } from "sonner";
-import api from "@/services/api";
+import api, { openPrivateFile } from "@/services/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -183,7 +183,9 @@ export function ReportDetails() {
               <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50 truncate">
                 {report.filename}
               </h1>
-              <Badge variant="success">Analyzed</Badge>
+              <Badge variant={report.processing_status === "partial" ? "warning" : "success"}>
+                {report.processing_status === "partial" ? "Partial" : "Analyzed"}
+              </Badge>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 tabular-nums">
               <Calendar className="h-3.5 w-3.5" />
@@ -200,15 +202,17 @@ export function ReportDetails() {
             </Link>
           </Button>
           {report.file_url && (
-            <Button variant="outline" size="sm" asChild>
-              <a
-                href={report.file_url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Original File
-              </a>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void openPrivateFile(report.file_url).catch(() =>
+                  toast.error("Could not open original file.")
+                );
+              }}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Original File
             </Button>
           )}
           <Button

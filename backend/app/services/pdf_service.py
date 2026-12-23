@@ -1,77 +1,222 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from io import BytesIO
+from typing import Any, Callable, Optional
+
 import fitz
 
+from app.config.settings import (
+    get_pdf_max_pages,
+    get_pdf_ocr_batch_size,
+    get_pdf_ocr_dpi,
+)
 from app.utils.logging_config import get_logger
 from app.utils.metrics import track_duration
 
 logger = get_logger("services.pdf")
 
-MAX_PDF_PAGES = 20
+MAX_PDF_PAGES = 20  # Kept for backwards compatibility; runtime uses get_pdf_max_pages()
+_MIN_EMBEDDED_TEXT_CHARS = 25
 
 
-def extract_pdf_text(pdf_path: str) -> str:
-    """Extract embedded text from a PDF file safely."""
+@dataclass
+class PDFExtractionResult:
+    """Structured outcome of PDF extraction with explicit page coverage metadata."""
+
+    text: str
+    total_pages: int
+    processed_pages: list[int] = field(default_factory=list)
+    skipped_pages: list[int] = field(default_factory=list)
+    empty_pages: list[int] = field(default_factory=list)
+    failed_pages: list[int] = field(default_factory=list)
+    scanned_pages: list[int] = field(default_factory=list)
+    is_truncated: bool = False
+    is_scanned_pdf: bool = False
+
+    def to_metadata(self) -> dict[str, Any]:
+        return {
+            "total_pages": self.total_pages,
+            "processed_pages": list(self.processed_pages),
+            "processed_page_count": len(self.processed_pages),
+            "skipped_pages": list(self.skipped_pages),
+            "empty_pages": list(self.empty_pages),
+            "failed_pages": list(self.failed_pages),
+            "scanned_pages": list(self.scanned_pages),
+            "is_truncated": self.is_truncated,
+            "is_scanned_pdf": self.is_scanned_pdf,
+        }
+
+
+def extract_pdf_text(pdf_path: str, max_pages: Optional[int] = None) -> str:
+    """Extract embedded text from a PDF file safely with page boundaries preserved."""
+    limit = max_pages if max_pages is not None else get_pdf_max_pages()
     with fitz.open(pdf_path) as document:
-        pages = [page.get_text("text") for page in document[:MAX_PDF_PAGES]]
-    return "\n\n".join(p.strip() for p in pages if p and p.strip())
+        total = len(document)
+        pages_to_read = min(total, limit)
+        ordered: list[str] = []
+        for idx in range(pages_to_read):
+            content = (document[idx].get_text("text") or "").strip()
+            if not content:
+                continue
+            if total > 1:
+                ordered.append(f"[Page {idx + 1}]\n{content}")
+            else:
+                ordered.append(content)
+    return "\n\n".join(ordered).strip()
 
 
-def extract_pdf_text_from_bytes(pdf_bytes: bytes, ocr_fn=None) -> str:
+def _run_ocr_batch(
+    batch: list[tuple[int, bytes]],
+    ocr_fn: Callable[..., str],
+    page_texts: dict[int, str],
+    failed_pages: list[int],
+    empty_pages: list[int],
+) -> None:
+    if not batch:
+        return
+
+    def _ocr_page(item: tuple[int, bytes]) -> tuple[int, str, bool]:
+        p_idx, img_bytes = item
+        try:
+            ocr_text = ocr_fn(img_bytes, mime_type="image/jpeg")
+            return p_idx, (ocr_text or "").strip(), False
+        except Exception as exc:
+            logger.warning("Scanned PDF page %d OCR failed: %s", p_idx + 1, type(exc).__name__)
+            return p_idx, "", True
+
+    max_workers = min(3, len(batch))
+    if max_workers == 1:
+        results = [_ocr_page(batch[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            results = list(pool.map(_ocr_page, batch))
+
+    for p_idx, txt, had_error in results:
+        if had_error:
+            failed_pages.append(p_idx + 1)
+        elif txt:
+            page_texts[p_idx] = txt
+        else:
+            empty_pages.append(p_idx + 1)
+
+
+def extract_pdf_with_metadata(
+    pdf_bytes: bytes,
+    ocr_fn: Optional[Callable[..., str]] = None,
+    *,
+    max_pages: Optional[int] = None,
+) -> PDFExtractionResult:
     """
-    Extract text from PDF bytes. Falls back to rendering scanned pages and
-    running ocr_fn(image_bytes, mime_type) concurrently while preserving page order.
+    Extract text from PDF bytes while tracking exact page coverage, skipped/empty/failed
+    pages, and scanned vs text-based PDFs. Renders scanned pages in bounded batches to
+    keep peak memory low.
     """
+    limit = max_pages if max_pages is not None else get_pdf_max_pages()
+    batch_size = get_pdf_ocr_batch_size()
+    dpi = get_pdf_ocr_dpi()
+
     page_texts: dict[int, str] = {}
-    scanned_renders: list[tuple[int, bytes]] = []
+    empty_pages: list[int] = []
+    failed_pages: list[int] = []
+    scanned_pages: list[int] = []
+    skipped_pages: list[int] = []
+    total_pages = 0
+    embedded_text_pages = 0
+    pending_batch: list[tuple[int, bytes]] = []
 
-    with track_duration("ocr"):
+    with track_duration("pdf_extract"):
         with fitz.open(stream=BytesIO(pdf_bytes), filetype="pdf") as document:
-            total_pages = min(len(document), MAX_PDF_PAGES)
-            for idx in range(total_pages):
-                page = document[idx]
-                text = (page.get_text("text") or "").strip()
-                if len(text) >= 25:
+            total_pages = len(document)
+            pages_to_process = min(total_pages, limit)
+            if total_pages > pages_to_process:
+                skipped_pages = list(range(pages_to_process + 1, total_pages + 1))
+                logger.warning(
+                    "PDF has %d pages; processing first %d (skipping %d page(s)).",
+                    total_pages,
+                    pages_to_process,
+                    len(skipped_pages),
+                )
+
+            for idx in range(pages_to_process):
+                try:
+                    page = document[idx]
+                    text = (page.get_text("text") or "").strip()
+                except Exception as exc:
+                    logger.warning("PDF page %d text extraction failed: %s", idx + 1, type(exc).__name__)
+                    failed_pages.append(idx + 1)
+                    continue
+
+                if len(text) >= _MIN_EMBEDDED_TEXT_CHARS:
                     page_texts[idx] = text
-                elif (page.get_images(full=True) or page.get_drawings()) and ocr_fn is not None:
+                    embedded_text_pages += 1
+                    continue
+
+                has_visuals = False
+                try:
+                    has_visuals = bool(page.get_images(full=True) or page.get_drawings())
+                except Exception:
+                    has_visuals = False
+
+                if has_visuals and ocr_fn is not None:
+                    scanned_pages.append(idx + 1)
                     try:
-                        # Render at 160 DPI JPEG for fast OCR without losing medical text clarity
-                        pix = document[idx].get_pixmap(dpi=160)
-                        scanned_renders.append((idx, pix.tobytes("jpeg")))
+                        pix = page.get_pixmap(dpi=dpi)
+                        img_bytes = pix.tobytes("jpeg")
+                        del pix
+                        pending_batch.append((idx, img_bytes))
                     except Exception as exc:
                         logger.warning("Scanned PDF page %d render failed: %s", idx + 1, type(exc).__name__)
+                        failed_pages.append(idx + 1)
+                        continue
 
-        if scanned_renders and ocr_fn is not None:
-            logger.info("Running concurrent OCR on %d scanned PDF page(s)", len(scanned_renders))
+                    if len(pending_batch) >= batch_size:
+                        logger.info(
+                            "Running OCR batch on %d scanned PDF page(s)", len(pending_batch)
+                        )
+                        _run_ocr_batch(pending_batch, ocr_fn, page_texts, failed_pages, empty_pages)
+                        pending_batch.clear()
+                elif text:
+                    # Keep short embedded text (e.g., cover or short footnote) rather than losing it
+                    page_texts[idx] = text
+                    embedded_text_pages += 1
+                else:
+                    if has_visuals and ocr_fn is None:
+                        scanned_pages.append(idx + 1)
+                    empty_pages.append(idx + 1)
 
-            def _ocr_page(item: tuple[int, bytes]) -> tuple[int, str]:
-                p_idx, img_bytes = item
-                try:
-                    ocr_text = ocr_fn(img_bytes, mime_type="image/jpeg")
-                    return p_idx, (ocr_text or "").strip()
-                except Exception as exc:
-                    logger.warning("Scanned PDF page %d OCR failed: %s", p_idx + 1, type(exc).__name__)
-                    return p_idx, ""
+    if pending_batch and ocr_fn is not None:
+        logger.info("Running final OCR batch on %d scanned PDF page(s)", len(pending_batch))
+        _run_ocr_batch(pending_batch, ocr_fn, page_texts, failed_pages, empty_pages)
+        pending_batch.clear()
 
-            max_workers = min(3, len(scanned_renders))
-            if max_workers == 1:
-                p_idx, txt = _ocr_page(scanned_renders[0])
-                if txt:
-                    page_texts[p_idx] = txt
-            else:
-                with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                    for p_idx, txt in pool.map(_ocr_page, scanned_renders):
-                        if txt:
-                            page_texts[p_idx] = txt
-
+    processed_pages = [idx + 1 for idx in sorted(page_texts.keys())]
     ordered_pages: list[str] = []
     for idx in sorted(page_texts.keys()):
         content = page_texts[idx]
         if not content:
             continue
-        if len(page_texts) > 1:
+        if total_pages > 1:
             ordered_pages.append(f"[Page {idx + 1}]\n{content}")
         else:
             ordered_pages.append(content)
 
-    return "\n\n".join(ordered_pages).strip()
+    is_scanned_pdf = bool(scanned_pages) and embedded_text_pages == 0
+    return PDFExtractionResult(
+        text="\n\n".join(ordered_pages).strip(),
+        total_pages=total_pages,
+        processed_pages=processed_pages,
+        skipped_pages=skipped_pages,
+        empty_pages=sorted(set(empty_pages)),
+        failed_pages=sorted(set(failed_pages)),
+        scanned_pages=sorted(set(scanned_pages)),
+        is_truncated=bool(skipped_pages),
+        is_scanned_pdf=is_scanned_pdf,
+    )
+
+
+def extract_pdf_text_from_bytes(pdf_bytes: bytes, ocr_fn=None) -> str:
+    """
+    Backwards-compatible wrapper returning extracted text with page boundaries preserved.
+    Use extract_pdf_with_metadata() when page coverage metadata is needed.
+    """
+    return extract_pdf_with_metadata(pdf_bytes, ocr_fn=ocr_fn).text

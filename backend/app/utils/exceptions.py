@@ -35,6 +35,15 @@ class ValidationError(AppError):
         super().__init__(message, status_code=400, error_code="VALIDATION_ERROR", detail=detail)
 
 
+class PayloadTooLargeError(AppError):
+    def __init__(
+        self,
+        message: str = "Uploaded file exceeds maximum allowed size.",
+        detail: Optional[str] = None,
+    ) -> None:
+        super().__init__(message, status_code=413, error_code="PAYLOAD_TOO_LARGE", detail=detail)
+
+
 class NotFoundError(AppError):
     def __init__(self, message: str = "Resource not found", detail: Optional[str] = None) -> None:
         super().__init__(message, status_code=404, error_code="NOT_FOUND", detail=detail)

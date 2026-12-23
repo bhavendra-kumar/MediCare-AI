@@ -54,12 +54,32 @@ def ensure_indexes() -> None:
             sparse=True,
             background=True,
         )
+        try:
+            reports_collection.create_index(
+                [("user_id", ASCENDING), ("source_job_id", ASCENDING)],
+                name="uniq_report_source_job",
+                unique=True,
+                sparse=True,
+                background=True,
+            )
+        except Exception as idx_exc:
+            logger.warning("Could not create uniq_report_source_job index: %s", type(idx_exc).__name__)
         appointments_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         appointments_collection.create_index(
             [("doctor", ASCENDING), ("date", ASCENDING), ("slot_time", ASCENDING)],
             background=True,
         )
         skin_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
+        try:
+            skin_collection.create_index(
+                [("user_id", ASCENDING), ("source_job_id", ASCENDING)],
+                name="uniq_skin_source_job",
+                unique=True,
+                sparse=True,
+                background=True,
+            )
+        except Exception as idx_exc:
+            logger.warning("Could not create uniq_skin_source_job index: %s", type(idx_exc).__name__)
         conversations_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         conversations_collection.create_index([("user_id", ASCENDING), ("_id", DESCENDING)], background=True)
         notifications_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
