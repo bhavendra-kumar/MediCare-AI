@@ -22,7 +22,7 @@ from app.config.settings import (
     is_production,
     is_socket_io_enabled,
 )
-from app.database.db import check_db_health, close_db_client
+from app.database.db import check_db_health, close_db_client, get_mongo_pool_stats
 from app.database.indexes import ensure_indexes
 from app.routes.ai_chat import router as ai_router
 from app.routes.appointments import router as appointments_router
@@ -33,6 +33,7 @@ from app.routes.notifications import router as notifications_router
 from app.routes.reports import router as reports_router
 from app.routes.skin import router as skin_router
 from app.services.ai_capacity_service import get_ai_capacity_status
+from app.services.appointment_service import realtime_hub
 from app.services.report_job_service import get_queue_stats, shutdown_job_executor
 from app.services.storage_service import get_storage_status
 from app.socket_server import sio
@@ -40,11 +41,12 @@ from app.utils.exceptions import AppError
 from app.utils.logging_config import configure_logging, get_logger, request_id_ctx
 from app.utils.metrics import (
     end_request_timing,
+    get_process_cpu_seconds,
     get_process_rss_bytes,
     runtime_metrics,
     start_request_timing,
 )
-from app.utils.redis_client import check_redis_health, close_redis_client
+from app.utils.redis_client import check_redis_health, close_redis_client, get_last_redis_latency_ms
 
 configure_logging()
 logger = get_logger("main")
@@ -65,10 +67,12 @@ async def lifespan(_app: FastAPI):
         daemon=True,
         name="mongo-indexes-init",
     ).start()
+    realtime_hub.start_redis_listener()
     try:
         yield
     finally:
         _draining = True
+        realtime_hub.stop_redis_listener()
         grace_s = get_shutdown_grace_seconds()
         deadline = time.monotonic() + grace_s
         while time.monotonic() < deadline:
@@ -324,7 +328,12 @@ def prometheus_metrics(request: Request):
     queue = get_queue_stats()
     ai_cap = get_ai_capacity_status()
     redis_health = check_redis_health()
+    redis_lat = redis_health.get("latency_ms")
+    if redis_lat is None:
+        redis_lat = get_last_redis_latency_ms()
+    pool_stats = get_mongo_pool_stats()
     rss_bytes = get_process_rss_bytes()
+    cpu_seconds = get_process_cpu_seconds()
     lines = [
         "# HELP medicare_instance_draining Whether this backend instance is draining traffic.",
         "# TYPE medicare_instance_draining gauge",
@@ -332,9 +341,20 @@ def prometheus_metrics(request: Request):
         "# HELP medicare_process_rss_bytes Resident memory usage in bytes.",
         "# TYPE medicare_process_rss_bytes gauge",
         f'medicare_process_rss_bytes{{instance="{INSTANCE_ID}"}} {rss_bytes}',
+        "# HELP medicare_process_cpu_seconds_total Cumulative user+system CPU time in seconds.",
+        "# TYPE medicare_process_cpu_seconds_total counter",
+        f'medicare_process_cpu_seconds_total{{instance="{INSTANCE_ID}"}} {cpu_seconds}',
+        "# HELP medicare_mongo_pool_connections MongoDB connection pool stats by state.",
+        "# TYPE medicare_mongo_pool_connections gauge",
+        f'medicare_mongo_pool_connections{{instance="{INSTANCE_ID}",state="checked_out"}} {pool_stats["checked_out"]}',
+        f'medicare_mongo_pool_connections{{instance="{INSTANCE_ID}",state="available"}} {pool_stats["available"]}',
+        f'medicare_mongo_pool_connections{{instance="{INSTANCE_ID}",state="max"}} {pool_stats["max_pool_size"]}',
         "# HELP medicare_redis_connected Whether shared Redis is currently connected.",
         "# TYPE medicare_redis_connected gauge",
         f'medicare_redis_connected{{instance="{INSTANCE_ID}"}} {1 if redis_health.get("connected") else 0}',
+        "# HELP medicare_redis_latency_ms Last measured Redis ping latency in milliseconds.",
+        "# TYPE medicare_redis_latency_ms gauge",
+        f'medicare_redis_latency_ms{{instance="{INSTANCE_ID}"}} {redis_lat if redis_lat is not None else -1}',
         "# HELP medicare_active_requests In-flight HTTP requests on this instance.",
         "# TYPE medicare_active_requests gauge",
         f'medicare_active_requests{{instance="{INSTANCE_ID}"}} {snap.get("active_requests", 0)}',

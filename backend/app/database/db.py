@@ -1,9 +1,12 @@
+import threading
+
 import gridfs
-from pymongo import MongoClient
+from pymongo import MongoClient, monitoring
 from pymongo.errors import ConfigurationError
 
 from app.config.settings import (
     get_mongo_db_name,
+    get_mongo_max_connecting,
     get_mongo_max_pool_size,
     get_mongo_min_pool_size,
     get_mongo_uri,
@@ -16,6 +19,72 @@ logger = get_logger("database")
 LOCAL_FALLBACK_MONGO_URI = "mongodb://127.0.0.1:27017"
 
 
+class _PoolMetricsListener(monitoring.ConnectionPoolListener):
+    """Lightweight CMAP listener tracking live MongoDB connection pool utilization."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._created = 0
+        self._closed = 0
+        self._in_use = 0
+
+    def pool_created(self, event) -> None:
+        pass
+
+    def pool_ready(self, event) -> None:
+        pass
+
+    def pool_cleared(self, event) -> None:
+        with self._lock:
+            self._in_use = 0
+
+    def pool_closed(self, event) -> None:
+        with self._lock:
+            self._in_use = 0
+
+    def connection_created(self, event) -> None:
+        with self._lock:
+            self._created += 1
+
+    def connection_ready(self, event) -> None:
+        pass
+
+    def connection_closed(self, event) -> None:
+        with self._lock:
+            self._closed += 1
+
+    def connection_check_out_started(self, event) -> None:
+        pass
+
+    def connection_check_out_failed(self, event) -> None:
+        pass
+
+    def connection_checked_out(self, event) -> None:
+        with self._lock:
+            self._in_use += 1
+
+    def connection_checked_in(self, event) -> None:
+        with self._lock:
+            self._in_use = max(0, self._in_use - 1)
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            active_total = max(0, self._created - self._closed)
+            return {
+                "active_connections": active_total,
+                "checked_out": self._in_use,
+                "available": max(0, active_total - self._in_use),
+                "max_pool_size": get_mongo_max_pool_size(),
+            }
+
+
+_pool_listener = _PoolMetricsListener()
+
+
+def get_mongo_pool_stats() -> dict[str, int]:
+    return _pool_listener.snapshot()
+
+
 def _is_placeholder_uri(uri: str) -> bool:
     return not uri or "<" in uri or ">" in uri
 
@@ -25,6 +94,7 @@ def _build_mongo_client(uri: str) -> MongoClient:
         uri,
         maxPoolSize=get_mongo_max_pool_size(),
         minPoolSize=get_mongo_min_pool_size(),
+        maxConnecting=get_mongo_max_connecting(),
         maxIdleTimeMS=45000,
         serverSelectionTimeoutMS=5000,
         connectTimeoutMS=5000,
@@ -32,6 +102,7 @@ def _build_mongo_client(uri: str) -> MongoClient:
         retryWrites=True,
         retryReads=True,
         appName="medicare-ai",
+        event_listeners=[_pool_listener],
     )
 
 

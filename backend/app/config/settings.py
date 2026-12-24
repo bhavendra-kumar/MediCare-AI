@@ -310,3 +310,15 @@ def get_metrics_token() -> str:
 
 def get_sse_max_connections() -> int:
     return _get_int_env("SSE_MAX_CONNECTIONS", 30, 1, 500)
+
+
+def get_redis_max_connections() -> int:
+    return _get_int_env("REDIS_MAX_CONNECTIONS", 20, 2, 200)
+
+
+def get_mongo_max_connecting() -> int:
+    return _get_int_env("MONGO_MAX_CONNECTING", 4, 1, 20)
+
+
+def get_health_cache_seconds() -> float:
+    return _get_float_env("HEALTH_CACHE_SECONDS", 10.0, 0.0, 60.0)

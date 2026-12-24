@@ -113,6 +113,9 @@ class AppointmentRealtimeHub:
         self._holds_by_user: dict[str, set[tuple[str, str, str]]] = {}
         self._expiry_heap: list[tuple[float, tuple[str, str, str], str]] = []
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]] = set()
+        self._redis_stop = threading.Event()
+        self._redis_thread: threading.Thread | None = None
+        self._redis_active = False
 
     def clear_holds(self) -> None:
         with self._lock:
@@ -539,6 +542,71 @@ class AppointmentRealtimeHub:
             except RuntimeError:
                 self.unsubscribe((loop, queue))
 
+    def _handle_remote_redis_message(self, raw_data: Any) -> None:
+        if not raw_data:
+            return
+        serialized = raw_data if isinstance(raw_data, str) else str(raw_data)
+        try:
+            parsed = json.loads(serialized)
+            if isinstance(parsed, dict) and parsed.get("origin_instance") == get_instance_id():
+                return
+        except (ValueError, TypeError):
+            pass
+        self.publish_local(serialized)
+
+    def start_redis_listener(self) -> None:
+        """Start background Redis pub/sub listener so cross-instance SSE events fan out."""
+        with self._lock:
+            if self._redis_thread is not None and self._redis_thread.is_alive():
+                return
+            self._redis_stop.clear()
+            t = threading.Thread(
+                target=self._redis_listener_loop,
+                daemon=True,
+                name="appointments-redis-pubsub",
+            )
+            self._redis_thread = t
+            t.start()
+
+    def stop_redis_listener(self) -> None:
+        self._redis_stop.set()
+        self._redis_active = False
+        with self._lock:
+            thread = self._redis_thread
+            self._redis_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+    def _redis_listener_loop(self) -> None:
+        channel = "medicare:appointments:events"
+        while not self._redis_stop.is_set():
+            client = get_redis_client()
+            if client is None:
+                self._redis_active = False
+                self._redis_stop.wait(5.0)
+                continue
+            pubsub = None
+            try:
+                pubsub = client.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(channel)
+                self._redis_active = True
+                logger.info("Subscribed to Redis channel %s for cross-instance SSE.", channel)
+                while not self._redis_stop.is_set():
+                    msg = pubsub.get_message(timeout=1.0)
+                    if msg and msg.get("type") == "message":
+                        self._handle_remote_redis_message(msg.get("data"))
+            except Exception as exc:
+                self._redis_active = False
+                mark_redis_failure(exc)
+                self._redis_stop.wait(5.0)
+            finally:
+                self._redis_active = False
+                if pubsub is not None:
+                    try:
+                        pubsub.close()
+                    except Exception:
+                        pass
+
     def publish(self, payload: dict[str, Any]) -> None:
         now_dt = datetime.now(timezone.utc)
         enriched = {
@@ -549,9 +617,9 @@ class AppointmentRealtimeHub:
         serialized = json.dumps(enriched)
         self.publish_local(serialized)
 
-        # Cross-instance event fan-out via Redis pub/sub when available
+        # Cross-instance event fan-out via Redis pub/sub when available AND subscribed
         client = get_redis_client()
-        if client is not None:
+        if client is not None and self._redis_active:
             try:
                 client.publish("medicare:appointments:events", serialized)
                 return

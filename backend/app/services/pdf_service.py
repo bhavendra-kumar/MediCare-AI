@@ -28,22 +28,28 @@ class PDFExtractionResult:
     processed_pages: list[int] = field(default_factory=list)
     skipped_pages: list[int] = field(default_factory=list)
     empty_pages: list[int] = field(default_factory=list)
+    blank_pages: list[int] = field(default_factory=list)
+    scanned_empty_pages: list[int] = field(default_factory=list)
     failed_pages: list[int] = field(default_factory=list)
     scanned_pages: list[int] = field(default_factory=list)
     is_truncated: bool = False
     is_scanned_pdf: bool = False
 
     def to_metadata(self) -> dict[str, Any]:
+        is_incomplete = bool(self.skipped_pages or self.failed_pages or self.scanned_empty_pages)
         return {
             "total_pages": self.total_pages,
             "processed_pages": list(self.processed_pages),
             "processed_page_count": len(self.processed_pages),
             "skipped_pages": list(self.skipped_pages),
             "empty_pages": list(self.empty_pages),
+            "blank_pages": list(self.blank_pages),
+            "scanned_empty_pages": list(self.scanned_empty_pages),
             "failed_pages": list(self.failed_pages),
             "scanned_pages": list(self.scanned_pages),
             "is_truncated": self.is_truncated,
             "is_scanned_pdf": self.is_scanned_pdf,
+            "is_incomplete": is_incomplete,
         }
 
 
@@ -70,7 +76,7 @@ def _run_ocr_batch(
     ocr_fn: Callable[..., str],
     page_texts: dict[int, str],
     failed_pages: list[int],
-    empty_pages: list[int],
+    scanned_empty_pages: list[int],
 ) -> None:
     if not batch:
         return
@@ -97,7 +103,7 @@ def _run_ocr_batch(
         elif txt:
             page_texts[p_idx] = txt
         else:
-            empty_pages.append(p_idx + 1)
+            scanned_empty_pages.append(p_idx + 1)
 
 
 def extract_pdf_with_metadata(
@@ -108,15 +114,16 @@ def extract_pdf_with_metadata(
 ) -> PDFExtractionResult:
     """
     Extract text from PDF bytes while tracking exact page coverage, skipped/empty/failed
-    pages, and scanned vs text-based PDFs. Renders scanned pages in bounded batches to
-    keep peak memory low.
+    pages, and scanned vs text-based PDFs (including mixed PDFs). Distinguishes genuinely
+    blank pages from scanned/visual pages where OCR returned no text.
     """
     limit = max_pages if max_pages is not None else get_pdf_max_pages()
     batch_size = get_pdf_ocr_batch_size()
     dpi = get_pdf_ocr_dpi()
 
     page_texts: dict[int, str] = {}
-    empty_pages: list[int] = []
+    blank_pages: list[int] = []
+    scanned_empty_pages: list[int] = []
     failed_pages: list[int] = []
     scanned_pages: list[int] = []
     skipped_pages: list[int] = []
@@ -173,20 +180,25 @@ def extract_pdf_with_metadata(
                         logger.info(
                             "Running OCR batch on %d scanned PDF page(s)", len(pending_batch)
                         )
-                        _run_ocr_batch(pending_batch, ocr_fn, page_texts, failed_pages, empty_pages)
+                        _run_ocr_batch(
+                            pending_batch, ocr_fn, page_texts, failed_pages, scanned_empty_pages
+                        )
                         pending_batch.clear()
                 elif text:
                     # Keep short embedded text (e.g., cover or short footnote) rather than losing it
                     page_texts[idx] = text
                     embedded_text_pages += 1
+                elif has_visuals:
+                    # Visual/scanned page without an OCR function cannot be marked extracted
+                    scanned_pages.append(idx + 1)
+                    scanned_empty_pages.append(idx + 1)
                 else:
-                    if has_visuals and ocr_fn is None:
-                        scanned_pages.append(idx + 1)
-                    empty_pages.append(idx + 1)
+                    # Genuinely blank page (no embedded text, no images, no drawings)
+                    blank_pages.append(idx + 1)
 
     if pending_batch and ocr_fn is not None:
         logger.info("Running final OCR batch on %d scanned PDF page(s)", len(pending_batch))
-        _run_ocr_batch(pending_batch, ocr_fn, page_texts, failed_pages, empty_pages)
+        _run_ocr_batch(pending_batch, ocr_fn, page_texts, failed_pages, scanned_empty_pages)
         pending_batch.clear()
 
     processed_pages = [idx + 1 for idx in sorted(page_texts.keys())]
@@ -200,13 +212,18 @@ def extract_pdf_with_metadata(
         else:
             ordered_pages.append(content)
 
+    sorted_blank = sorted(set(blank_pages))
+    sorted_scanned_empty = sorted(set(scanned_empty_pages))
+    sorted_empty = sorted(set(sorted_blank + sorted_scanned_empty))
     is_scanned_pdf = bool(scanned_pages) and embedded_text_pages == 0
     return PDFExtractionResult(
         text="\n\n".join(ordered_pages).strip(),
         total_pages=total_pages,
         processed_pages=processed_pages,
         skipped_pages=skipped_pages,
-        empty_pages=sorted(set(empty_pages)),
+        empty_pages=sorted_empty,
+        blank_pages=sorted_blank,
+        scanned_empty_pages=sorted_scanned_empty,
         failed_pages=sorted(set(failed_pages)),
         scanned_pages=sorted(set(scanned_pages)),
         is_truncated=bool(skipped_pages),

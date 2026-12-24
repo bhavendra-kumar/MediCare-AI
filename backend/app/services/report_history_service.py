@@ -96,7 +96,7 @@ def find_extracted_text_by_hash(
     user_id: str,
     content_hash: str,
 ) -> Optional[tuple[str, Optional[dict[str, Any]]]]:
-    """Reuse previously extracted OCR/PDF text only when extraction was not truncated/failed."""
+    """Reuse previously extracted OCR/PDF text only when extraction was complete."""
     if not content_hash:
         return None
     with track_duration("db"):
@@ -106,8 +106,16 @@ def find_extracted_text_by_hash(
         )
     if not doc:
         return None
+    if doc.get("processing_status") == "partial":
+        return None
     meta = doc.get("extraction_metadata")
-    if isinstance(meta, dict) and (meta.get("is_truncated") or meta.get("failed_pages")):
+    if isinstance(meta, dict) and (
+        meta.get("is_truncated")
+        or meta.get("is_incomplete")
+        or meta.get("failed_pages")
+        or meta.get("skipped_pages")
+        or meta.get("scanned_empty_pages")
+    ):
         return None
     text = doc.get("extracted_text")
     if isinstance(text, str) and text.strip():

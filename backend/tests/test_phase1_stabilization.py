@@ -666,5 +666,393 @@ class Phase1SecurityAndReliabilityTests(unittest.TestCase):
         self.assertEqual(tess_mock.call_args.kwargs.get("timeout"), 20)
 
 
+class Phase1CriticalIndexRegressionTests(unittest.TestCase):
+    """Real MongoDB integration tests using isolated temporary collections."""
+
+    def setUp(self):
+        from app.database.db import check_db_health, db as mongo_db
+
+        if not check_db_health():
+            self.skipTest("Local MongoDB not available")
+        self.db = mongo_db
+        self.suffix = ObjectId()
+        self.reports_col = self.db[f"_test_reports_idx_{self.suffix}"]
+        self.skin_col = self.db[f"_test_skin_idx_{self.suffix}"]
+
+    def tearDown(self):
+        self.reports_col.drop()
+        self.skin_col.drop()
+
+    def test_partial_unique_index_allows_multiple_sync_and_enforces_async_idempotency(self):
+        from pymongo import ASCENDING, DESCENDING
+        from pymongo.errors import DuplicateKeyError
+        from app.database.indexes import _ensure_source_job_unique_index
+
+        # Pre-seed existing synchronous documents without source_job_id AND an unrelated index
+        self.reports_col.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], name="unrelated_idx")
+        self.reports_col.insert_many(
+            [
+                {"user_id": "alice@example.com", "filename": "legacy1.pdf", "created_at": "2026-01-01T00:00:00Z"},
+                {"user_id": "alice@example.com", "filename": "legacy2.pdf", "created_at": "2026-01-02T00:00:00Z"},
+            ]
+        )
+        # Simulate the broken legacy compound sparse index that must be replaced safely
+        self.reports_col.create_index(
+            [("user_id", ASCENDING), ("source_job_id", ASCENDING)],
+            name="uniq_report_source_job",
+            unique=False,
+            sparse=True,
+        )
+
+        # Ensure index replaces legacy definition cleanly and preserves unrelated indexes
+        self.assertTrue(_ensure_source_job_unique_index(self.reports_col, "uniq_report_source_job"))
+        self.assertTrue(_ensure_source_job_unique_index(self.skin_col, "uniq_skin_source_job"))
+
+        info = self.reports_col.index_information()
+        self.assertIn("unrelated_idx", info)
+        self.assertIn("uniq_report_source_job", info)
+        self.assertTrue(info["uniq_report_source_job"].get("unique"))
+        self.assertFalse(bool(info["uniq_report_source_job"].get("sparse")))
+        self.assertEqual(
+            info["uniq_report_source_job"].get("partialFilterExpression"),
+            {"source_job_id": {"$type": "string"}},
+        )
+
+        # Repeated initialization is idempotent (no duplicate/conflicting indexes)
+        before_keys = set(info.keys())
+        self.assertTrue(_ensure_source_job_unique_index(self.reports_col, "uniq_report_source_job"))
+        self.assertEqual(set(self.reports_col.index_information().keys()), before_keys)
+
+        # 1. Multiple synchronous reports without source_job_id for same user succeed
+        with patch.object(report_history_service, "reports_collection", self.reports_col):
+            r1 = report_history_service.save_report("alice@example.com", "", "A1", filename="sync1.pdf")
+            r2 = report_history_service.save_report("alice@example.com", "", "A2", filename="sync2.pdf")
+            self.assertNotEqual(r1, r2)
+
+            # 3. Async report with valid source_job_id succeeds
+            r_async = report_history_service.save_report(
+                "alice@example.com", "", "Async1", filename="a.pdf", source_job_id="job-123"
+            )
+            self.assertTrue(r_async)
+
+            # 4. Duplicate async report for same (user_id, source_job_id) is rejected by Mongo
+            with self.assertRaises(DuplicateKeyError):
+                report_history_service.save_report(
+                    "alice@example.com", "", "AsyncDup", filename="a2.pdf", source_job_id="job-123"
+                )
+
+            # 5. Same source_job_id is allowed for a different user
+            r_bob = report_history_service.save_report(
+                "bob@example.com", "", "BobAsync", filename="b.pdf", source_job_id="job-123"
+            )
+            self.assertNotEqual(r_async, r_bob)
+
+        # 2. Multiple synchronous skin analyses without source_job_id succeed; async dup rejected
+        with patch.object(skin_history_service, "skin_collection", self.skin_col):
+            s1 = skin_history_service.save_skin_analysis("alice@example.com", "", {"condition": "Dry skin"})
+            s2 = skin_history_service.save_skin_analysis("alice@example.com", "", {"condition": "Rash"})
+            self.assertNotEqual(s1, s2)
+            skin_history_service.save_skin_analysis(
+                "alice@example.com", "", {"condition": "Async"}, source_job_id="skin-job-1"
+            )
+            with self.assertRaises(DuplicateKeyError):
+                skin_history_service.save_skin_analysis(
+                    "alice@example.com", "", {"condition": "Dup"}, source_job_id="skin-job-1"
+                )
+            skin_history_service.save_skin_analysis(
+                "bob@example.com", "", {"condition": "BobAsync"}, source_job_id="skin-job-1"
+            )
+
+    def test_duplicate_existing_async_rows_report_index_creation_failure(self):
+        from app.database.indexes import _ensure_source_job_unique_index
+
+        self.reports_col.insert_many(
+            [
+                {"user_id": "dup@example.com", "source_job_id": "same-job"},
+                {"user_id": "dup@example.com", "source_job_id": "same-job"},
+            ]
+        )
+        ok = _ensure_source_job_unique_index(self.reports_col, "uniq_report_source_job")
+        self.assertFalse(ok)
+        self.assertNotIn("uniq_report_source_job", self.reports_col.index_information())
+
+
+class Phase1MixedPdfAndLocalizationRegressionTests(unittest.TestCase):
+    def _analyze_with_mock_ai(self, text: str, extraction_meta: dict, language: str = "en"):
+        fake_structured = ReportAnalysisStructured(
+            summary="Summary",
+            simple_explanation="Plain explanation",
+            measurements=[
+                LabMeasurement(
+                    test_name="Hemoglobin",
+                    measured_value="13.5",
+                    unit="g/dL",
+                    reference_range="12.0 - 15.5",
+                    status="Normal",
+                    category="green_normal",
+                    page_reference="Page 1",
+                )
+            ],
+            disclaimer="Not a diagnosis.",
+        )
+        with patch.object(report_analysis_service, "generate_text", return_value=text), \
+             patch.object(report_analysis_service, "generate_structured_output", return_value=fake_structured):
+            return report_analysis_service.analyze_medical_report_structured(
+                text,
+                language=language,
+                extraction_meta=extraction_meta,
+            )
+
+    def _make_mixed_pdf(self, include_blank: bool = False) -> bytes:
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "Page 1 Lab Report: Hemoglobin 13.5 g/dL Reference 12.0 - 15.5")
+        if include_blank:
+            doc.new_page()  # genuinely blank (no text, no images, no drawings)
+        p_scan = doc.new_page()
+        p_scan.draw_rect(fitz.Rect(50, 50, 220, 180), color=(0, 0, 0))
+        p_end = doc.new_page()
+        p_end.insert_text((72, 72), "Last Page Lab Report: Glucose 92 mg/dL Reference 70 - 100")
+        raw = doc.tobytes()
+        doc.close()
+        return raw
+
+    def test_a_text_based_pdf_is_complete(self):
+        pdf_bytes = _make_pdf_bytes(
+            [
+                "Hemoglobin 13.5 g/dL Reference 12.0 - 15.5",
+                "Glucose 92 mg/dL Reference 70 - 100",
+            ]
+        )
+        ext = pdf_service.extract_pdf_with_metadata(pdf_bytes)
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "complete")
+        self.assertFalse(out.is_partial)
+        self.assertEqual(out.partial_warnings, [])
+
+    def test_b_all_scanned_pdf_with_successful_ocr_is_complete(self):
+        doc = fitz.open()
+        for _ in range(2):
+            p = doc.new_page()
+            p.draw_rect(fitz.Rect(50, 50, 200, 150), color=(0, 0, 0))
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        ext = pdf_service.extract_pdf_with_metadata(
+            pdf_bytes,
+            ocr_fn=lambda _b, mime_type="image/jpeg": "WBC 6.5 K/uL (4.0 - 11.0)",
+        )
+        self.assertTrue(ext.is_scanned_pdf)
+        self.assertEqual(ext.scanned_empty_pages, [])
+        self.assertEqual(ext.failed_pages, [])
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "complete")
+        self.assertFalse(out.is_partial)
+
+    def test_c_mixed_pdf_empty_ocr_page_is_partial(self):
+        pdf_bytes = self._make_mixed_pdf()
+        ext = pdf_service.extract_pdf_with_metadata(
+            pdf_bytes,
+            ocr_fn=lambda _b, mime_type="image/jpeg": "",
+        )
+        self.assertFalse(ext.is_scanned_pdf)
+        self.assertEqual(ext.scanned_empty_pages, [2])
+        self.assertTrue(ext.to_metadata()["is_incomplete"])
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "partial")
+        self.assertTrue(out.is_partial)
+        self.assertIn(2, out.unprocessed_pages)
+        self.assertTrue(any("2" in w for w in out.partial_warnings))
+
+    def test_d_mixed_pdf_ocr_exception_is_partial(self):
+        pdf_bytes = self._make_mixed_pdf()
+
+        def boom_ocr(_b, mime_type="image/jpeg"):
+            raise RuntimeError("OCR service down")
+
+        ext = pdf_service.extract_pdf_with_metadata(pdf_bytes, ocr_fn=boom_ocr)
+        self.assertEqual(ext.failed_pages, [2])
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "partial")
+        self.assertIn(2, out.unprocessed_pages)
+        self.assertTrue(any("2" in w for w in out.partial_warnings))
+
+    def test_e_page_limit_exceeded_is_partial(self):
+        pdf_bytes = _make_pdf_bytes(
+            [f"Lab page {i}: Potassium 4.1 mmol/L (3.5 - 5.1)" for i in range(1, 6)]
+        )
+        ext = pdf_service.extract_pdf_with_metadata(pdf_bytes, max_pages=3)
+        self.assertEqual(ext.skipped_pages, [4, 5])
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "partial")
+        self.assertIn(4, out.unprocessed_pages)
+        self.assertIn(5, out.unprocessed_pages)
+        self.assertTrue(any("4, 5" in w for w in out.partial_warnings))
+
+    def test_f_genuinely_blank_page_is_not_marked_partial(self):
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "CBC Report: Hemoglobin 14.0 g/dL Reference 13.0 - 17.0")
+        doc.new_page()  # genuinely blank page
+        p3 = doc.new_page()
+        p3.insert_text((72, 72), "Lipid Panel: Total Cholesterol 175 mg/dL (< 200)")
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        ext = pdf_service.extract_pdf_with_metadata(pdf_bytes)
+        self.assertEqual(ext.blank_pages, [2])
+        self.assertEqual(ext.scanned_empty_pages, [])
+        self.assertFalse(ext.to_metadata()["is_incomplete"])
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        self.assertEqual(out.processing_status, "complete")
+        self.assertFalse(out.is_partial)
+
+    def test_g_page_markers_survive_extraction_chunking_and_markdown(self):
+        pdf_bytes = _make_pdf_bytes(
+            [
+                "Page one lab: Hemoglobin 13.5 g/dL (12.0-15.5)\n" + ("Detail row 10 mg/dL\n" * 60),
+                "Page two lab: Glucose 95 mg/dL (70-100)\n" + ("Detail row 20 mg/dL\n" * 60),
+            ]
+        )
+        ext = pdf_service.extract_pdf_with_metadata(pdf_bytes)
+        self.assertIn("[Page 1]", ext.text)
+        self.assertIn("[Page 2]", ext.text)
+        chunks, _, _ = report_analysis_service._chunk_text_with_meta(ext.text, chunk_size=1200, max_chunks=8)
+        self.assertTrue(any("[Page 1]" in c for c in chunks))
+        self.assertTrue(any("[Page 2]" in c for c in chunks))
+        out = self._analyze_with_mock_ai(ext.text, ext.to_metadata())
+        md = report_analysis_service.format_report_markdown(out)
+        self.assertIn("(Page 1)", md)
+
+    def test_h_cached_mixed_pdf_scanned_empty_never_reused_as_complete(self):
+        col = _SimpleCollection()
+        with patch.object(report_history_service, "reports_collection", col):
+            report_history_service.save_report(
+                "u@example.com",
+                "",
+                "Incomplete mixed report",
+                filename="mixed.pdf",
+                content_hash="mixed-hash",
+                language="en",
+                processing_status="partial",
+                extraction_metadata={
+                    "is_truncated": False,
+                    "is_scanned_pdf": False,
+                    "failed_pages": [],
+                    "skipped_pages": [],
+                    "scanned_empty_pages": [2],
+                    "is_incomplete": True,
+                },
+                extracted_text="[Page 1]\nSome text",
+            )
+            self.assertIsNone(
+                report_history_service.find_cached_report_by_hash("u@example.com", "mixed-hash", "en")
+            )
+            self.assertIsNone(
+                report_history_service.find_extracted_text_by_hash("u@example.com", "mixed-hash")
+            )
+
+    def test_multilingual_partial_warnings_localized_for_all_supported_languages(self):
+        meta = {
+            "total_pages": 5,
+            "processed_pages": [1, 2],
+            "skipped_pages": [5],
+            "failed_pages": [3],
+            "scanned_empty_pages": [4],
+        }
+        english_fragments = (
+            "Only the first",
+            "OCR failed",
+            "No readable text",
+            "sections were analyzed",
+            "failed during extraction",
+        )
+        for lang in ("en", "hi", "te", "ta", "ml", "kn", "bn", "mr"):
+            out = self._analyze_with_mock_ai("[Page 1]\nHemoglobin 13.5 g/dL (12-15.5)", meta, language=lang)
+            self.assertEqual(out.processing_status, "partial")
+            self.assertEqual(len(out.partial_warnings), 3)
+            joined = " ".join(out.partial_warnings)
+            md = report_analysis_service.format_report_markdown(out)
+            expected_heading = report_analysis_service._PARTIAL_WARNING_STRINGS[lang]["heading"]
+            self.assertIn(expected_heading, md)
+            if lang != "en":
+                for frag in english_fragments:
+                    self.assertNotIn(frag, joined, f"English leaked in lang={lang}: {joined}")
+
+
+class Phase1StaleWorkerRaceRegressionTests(unittest.TestCase):
+    def test_stale_worker_a_cannot_overwrite_or_delete_after_worker_b_completes(self):
+        for job_type in ("report_analysis", "skin_analysis"):
+            with self.subTest(job_type=job_type):
+                jobs = _SimpleCollection()
+                records = _SimpleCollection()
+                deleted_keys: list[str] = []
+                job_id = f"race-{job_type}"
+                input_key = f"gridfs://input-{job_type}"
+
+                jobs.insert_one(
+                    {
+                        "job_id": job_id,
+                        "job_type": job_type,
+                        "user_id": "alice@example.com",
+                        "filename": "scan.pdf" if job_type == "report_analysis" else "skin.png",
+                        "mime_type": "application/pdf" if job_type == "report_analysis" else "image/png",
+                        "ext": ".pdf" if job_type == "report_analysis" else ".png",
+                        "language": "en",
+                        "content_hash": "hash-race",
+                        "input_storage_key": input_key,
+                        "status": "processing",
+                        "worker_id": "worker-B",  # B reclaimed after A's lease expired
+                        "attempts": 2,
+                        "max_attempts": 3,
+                    }
+                )
+
+                # Step 4: Worker B completes the job and saves the single authoritative record
+                worker_b_result = {
+                    "success": True,
+                    "id": f"rec-{job_type}-B",
+                    "analysis": "Authoritative B result",
+                }
+                records.insert_one(
+                    {
+                        "_id": worker_b_result["id"],
+                        "user_id": "alice@example.com",
+                        "source_job_id": job_id,
+                        "analysis": "Authoritative B result",
+                    }
+                )
+                jobs.update_one(
+                    {"job_id": job_id, "worker_id": "worker-B"},
+                    {
+                        "$set": {
+                            "status": "completed",
+                            "result": worker_b_result,
+                            "report_id": worker_b_result["id"],
+                        }
+                    },
+                )
+
+                # Step 5: Worker A resumes late and finishes processing
+                stale_doc = dict(jobs.docs[0], worker_id="worker-A", status="processing", attempts=1)
+                with patch.object(report_job_service, "report_jobs_collection", jobs), \
+                     patch.object(report_job_service, "_cleanup_job_input", side_effect=deleted_keys.append), \
+                     patch.object(report_history_service, "reports_collection", records), \
+                     patch.object(skin_history_service, "skin_collection", records):
+                    res_a = report_job_service.execute_claimed_job(
+                        stale_doc,
+                        worker_id="worker-A",
+                        raw_bytes_override=b"bytes",
+                    )
+
+                # Steps 6-8: Worker A must not overwrite B, delete B's input, or duplicate records
+                self.assertEqual(res_a["status"], "lease_lost")
+                self.assertEqual(jobs.docs[0]["worker_id"], "worker-B")
+                self.assertEqual(jobs.docs[0]["status"], "completed")
+                self.assertEqual(jobs.docs[0]["result"]["id"], worker_b_result["id"])
+                self.assertEqual(deleted_keys, [])
+                self.assertEqual(len(records.docs), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

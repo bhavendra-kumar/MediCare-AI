@@ -12,6 +12,7 @@ from app.config.settings import (
     get_ai_global_rpm,
     get_ai_local_max_concurrency,
     get_ai_queue_timeout_seconds,
+    get_health_cache_seconds,
     get_instance_id,
 )
 from app.database.db import (
@@ -30,6 +31,8 @@ _local_sem_cap = 0
 _local_sem: threading.BoundedSemaphore | None = None
 _local_in_flight = 0
 _local_cooldowns: dict[str, float] = {}
+_local_rpm_windows: dict[int, int] = {}
+_capacity_status_cache: tuple[float, dict[str, Any]] | None = None
 
 _REDIS_ACTIVE_KEY = "medicare:ai:active_leases"
 _REDIS_ACQUIRE_LUA = """
@@ -152,8 +155,16 @@ def _check_and_increment_global_rpm(rpm_limit: int) -> tuple[bool, int]:
         count = int((doc or {}).get("count", 1))
         return count <= rpm_limit, seconds_left
     except Exception as exc:
-        logger.debug("Mongo RPM limiter unavailable (%s); allowing with local guard.", type(exc).__name__)
-        return True, 1
+        logger.debug("Mongo RPM limiter unavailable (%s); applying conservative local RPM guard.", type(exc).__name__)
+
+    # 3. Dual-outage conservative local RPM guard (never allow unbounded Gemini traffic)
+    local_cap = max(1, min(rpm_limit, max(1, get_ai_local_max_concurrency() * 5)))
+    with _local_lock:
+        for old_bucket in [b for b in _local_rpm_windows if b < bucket]:
+            _local_rpm_windows.pop(old_bucket, None)
+        next_count = _local_rpm_windows.get(bucket, 0) + 1
+        _local_rpm_windows[bucket] = next_count
+    return next_count <= local_cap, seconds_left
 
 
 def record_shared_model_failure(model_name: str, ttl_seconds: float) -> None:
@@ -324,7 +335,15 @@ def acquire_ai_slot(*, lease_ttl_seconds: float = 45.0) -> Iterator[dict[str, An
         local_sem.release()
 
 
-def get_ai_capacity_status() -> dict[str, Any]:
+def get_ai_capacity_status(*, use_cache: bool = True) -> dict[str, Any]:
+    global _capacity_status_cache
+    ttl = get_health_cache_seconds()
+    now_mono = time.monotonic()
+    if use_cache and ttl > 0:
+        with _local_lock:
+            if _capacity_status_cache is not None and (now_mono - _capacity_status_cache[0]) < ttl:
+                return dict(_capacity_status_cache[1])
+
     global_cap = get_ai_global_max_concurrency()
     local_cap = get_ai_local_max_concurrency()
     rpm_limit = get_ai_global_rpm()
@@ -349,7 +368,7 @@ def get_ai_capacity_status() -> dict[str, Any]:
         except Exception:
             active_global = _local_in_flight
 
-    return {
+    status = {
         "backend": backend,
         "global_max_concurrency": global_cap,
         "local_max_concurrency": local_cap,
@@ -357,3 +376,6 @@ def get_ai_capacity_status() -> dict[str, Any]:
         "active_global_leases": active_global,
         "active_local_requests": _local_in_flight,
     }
+    with _local_lock:
+        _capacity_status_cache = (now_mono, dict(status))
+    return status

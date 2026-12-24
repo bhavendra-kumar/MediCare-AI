@@ -48,7 +48,7 @@ from app.services.storage_service import (
 )
 from app.services.vision_service import extract_text_from_image_bytes, normalize_extracted_text
 from app.utils.exceptions import AppError, OCRServiceError, RateLimitError, StorageError
-from app.utils.logging_config import get_logger
+from app.utils.logging_config import get_logger, request_id_ctx
 from app.utils.metrics import runtime_metrics, track_duration
 from app.utils.serializer import serialize_document
 
@@ -379,6 +379,7 @@ def _update_job(
         query: dict[str, Any] = {"job_id": job_id}
         if worker_id:
             query["worker_id"] = worker_id
+            query["status"] = "processing"
         res = report_jobs_collection.update_one(
             query,
             {"$set": {**updates, "updated_at": datetime.now(timezone.utc).isoformat()}},
@@ -847,8 +848,10 @@ def _submit_generic_job(
 
     job_id = uuid.uuid4().hex
     now = datetime.now(timezone.utc)
+    request_id = request_id_ctx.get("-")
     job_doc = {
         "job_id": job_id,
+        "request_id": request_id if request_id and request_id != "-" else None,
         "job_type": job_type,
         "user_id": user_email,
         "filename": safe_name,

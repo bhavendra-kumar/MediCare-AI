@@ -386,16 +386,82 @@ _REPORT_UI_STRINGS: dict[str, dict[str, str]] = {
 }
 
 
-_PARTIAL_NOTICE_HEADING = {
-    "en": "Partial Processing Notice",
-    "hi": "आंशिक विश्लेषण सूचना",
-    "te": "పాక్షిక విశ్లేషణ గమనిక",
-    "ta": "பகுதி பகுப்பாய்வு அறிவிப்பு",
-    "ml": "ഭാഗിക വിശകലന അറിയിപ്പ്",
-    "kn": "ಭಾಗಶಃ ವಿಶ್ಲೇಷಣೆ ಸೂಚನೆ",
-    "bn": "আংশিক বিশ্লেষণ বিজ্ঞপ্তি",
-    "mr": "आंशिक विश्लेषण सूचना",
+_PARTIAL_WARNING_STRINGS: dict[str, dict[str, str]] = {
+    "en": {
+        "heading": "Partial Processing Notice",
+        "skipped_pages": "Only the first {processed} of {total} pages were processed; pages {pages} were not analyzed.",
+        "failed_pages": "Text extraction or OCR failed on page(s): {pages}.",
+        "scanned_empty_pages": "No readable text was detected on scanned page(s): {pages}.",
+        "text_truncated": "This report was very long: {processed} of {total} sections were analyzed; remaining sections were not processed.",
+        "failed_chunks": "Section(s) {chunks} failed during extraction and were not included in this analysis.",
+        "uncertainty_label": "Note",
+    },
+    "hi": {
+        "heading": "आंशिक विश्लेषण सूचना",
+        "skipped_pages": "{total} में से केवल पहले {processed} पृष्ठों का विश्लेषण किया गया; पृष्ठ {pages} का विश्लेषण नहीं हुआ।",
+        "failed_pages": "पृष्ठ {pages} से टेक्स्ट निकालना या ओसीआर विफल रहा।",
+        "scanned_empty_pages": "स्कैन किए गए पृष्ठ {pages} पर कोई पठनीय टेक्स्ट नहीं मिला।",
+        "text_truncated": "यह रिपोर्ट बहुत लंबी थी: {total} में से {processed} भागों का विश्लेषण हुआ; शेष भाग संसाधित नहीं हुए।",
+        "failed_chunks": "भाग {chunks} के निष्कर्षण में त्रुटि हुई और उन्हें इस विश्लेषण में शामिल नहीं किया गया।",
+        "uncertainty_label": "नोट",
+    },
+    "te": {
+        "heading": "పాక్షిక విశ్లేషణ గమనిక",
+        "skipped_pages": "{total} పేజీలలో మొదటి {processed} పేజీలు మాత్రమే విశ్లేషించబడ్డాయి; పేజీలు {pages} విశ్లేషించబడలేదు.",
+        "failed_pages": "పేజీ(ల) {pages} నుండి టెక్స్ట్ వెలికితీత లేదా ఓసీఆర్ విఫలమైంది.",
+        "scanned_empty_pages": "స్కాన్ చేసిన పేజీ(ల) {pages} లో చదవగలిగే టెక్స్ట్ కనిపించలేదు.",
+        "text_truncated": "ఈ రిపోర్ట్ చాలా పొడవుగా ఉంది: {total} భాగాలలో {processed} భాగాలు మాత్రమే విశ్లేషించబడ్డాయి; మిగిలిన భాగాలు ప్రాసెస్ చేయబడలేదు.",
+        "failed_chunks": "భాగం(లు) {chunks} వెలికితీత సమయంలో విఫలమయ్యాయి మరియు ఈ విశ్లేషణలో చేర్చబడలేదు.",
+        "uncertainty_label": "గమనిక",
+    },
+    "ta": {
+        "heading": "பகுதி பகுப்பாய்வு அறிவிப்பு",
+        "skipped_pages": "{total} பக்கங்களில் முதல் {processed} பக்கங்கள் மட்டுமே பகுப்பாய்வு செய்யப்பட்டன; பக்கங்கள் {pages} பகுப்பாய்வு செய்யப்படவில்லை.",
+        "failed_pages": "பக்கம்(கள்) {pages} இல் உரை பிரித்தெடுத்தல் அல்லது ஓசிஆர் தோல்வியடைந்தது.",
+        "scanned_empty_pages": "ஸ்கேன் செய்யப்பட்ட பக்கம்(கள்) {pages} இல் படிக்கக்கூடிய உரை கண்டறியப்படவில்லை.",
+        "text_truncated": "இந்த அறிக்கை மிக நீளமாக இருந்தது: {total} பிரிவுகளில் {processed} பிரிவுகள் மட்டுமே பகுப்பாய்வு செய்யப்பட்டன; மீதமுள்ளவை செயலாக்கப்படவில்லை.",
+        "failed_chunks": "பிரிவு(கள்) {chunks} பிரித்தெடுக்கும் போது தோல்வியடைந்ததால் இந்தப் பகுப்பாய்வில் சேர்க்கப்படவில்லை.",
+        "uncertainty_label": "குறிப்பு",
+    },
+    "ml": {
+        "heading": "ഭാഗിക വിശകലന അറിയിപ്പ്",
+        "skipped_pages": "{total} പേജുകളിൽ ആദ്യത്തെ {processed} പേജുകൾ മാത്രമാണ് വിശകലനം ചെയ്തത്; പേജുകൾ {pages} വിശകലനം ചെയ്തിട്ടില്ല.",
+        "failed_pages": "പേജ്(കൾ) {pages} ൽ നിന്ന് ടെക്സ്റ്റ് എടുക്കാനോ ഒസിആർ ചെയ്യാനോ കഴിഞ്ഞില്ല.",
+        "scanned_empty_pages": "സ്കാൻ ചെയ്ത പേജ്(കൾ) {pages} ൽ വായിക്കാൻ കഴിയുന്ന ടെക്സ്റ്റ് കണ്ടെത്തിയില്ല.",
+        "text_truncated": "ഈ റിപ്പോർട്ട് വളരെ വലുതായിരുന്നു: {total} ഭാഗങ്ങളിൽ {processed} ഭാഗങ്ങൾ മാത്രമാണ് വിശകലനം ചെയ്തത്; ബാക്കിയുള്ളവ പ്രോസസ്സ് ചെയ്തിട്ടില്ല.",
+        "failed_chunks": "ഭാഗം(ങ്ങൾ) {chunks} എടുക്കുമ്പോൾ പരാജയപ്പെട്ടതിനാൽ ഈ വിശകലനത്തിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല.",
+        "uncertainty_label": "കുറിപ്പ്",
+    },
+    "kn": {
+        "heading": "ಭಾಗಶಃ ವಿಶ್ಲೇಷಣೆ ಸೂಚನೆ",
+        "skipped_pages": "{total} ಪುಟಗಳಲ್ಲಿ ಮೊದಲ {processed} ಪುಟಗಳನ್ನು ಮಾತ್ರ ವಿಶ್ಲೇಷಿಸಲಾಗಿದೆ; ಪುಟಗಳು {pages} ವಿಶ್ಲೇಷಿಸಲಾಗಿಲ್ಲ.",
+        "failed_pages": "ಪುಟ(ಗಳ) {pages} ನಿಂದ ಪಠ್ಯ ತೆಗೆಯುವಿಕೆ ಅಥವಾ ಒಸಿಆರ್ ವಿಫಲವಾಗಿದೆ.",
+        "scanned_empty_pages": "ಸ್ಕ್ಯಾನ್ ಮಾಡಿದ ಪುಟ(ಗಳ) {pages} ನಲ್ಲಿ ಓದಬಹುದಾದ ಪಠ್ಯ ಕಂಡುಬಂದಿಲ್ಲ.",
+        "text_truncated": "ಈ ವರದಿ ತುಂಬಾ ಉದ್ದವಾಗಿದೆ: {total} ವಿಭಾಗಗಳಲ್ಲಿ {processed} ವಿಭಾಗಗಳನ್ನು ಮಾತ್ರ ವಿಶ್ಲೇಷಿಸಲಾಗಿದೆ; ಉಳಿದವುಗಳನ್ನು ಸಂಸ್ಕರಿಸಲಾಗಿಲ್ಲ.",
+        "failed_chunks": "ವಿಭಾಗ(ಗಳ) {chunks} ತೆಗೆಯುವಾಗ ವಿಫಲವಾದ ಕಾರಣ ಈ ವಿಶ್ಲೇಷಣೆಯಲ್ಲಿ ಸೇರಿಸಲಾಗಿಲ್ಲ.",
+        "uncertainty_label": "ಸೂಚನೆ",
+    },
+    "bn": {
+        "heading": "আংশিক বিশ্লেষণ বিজ্ঞপ্তি",
+        "skipped_pages": "{total} টি পৃষ্ঠার মধ্যে কেবল প্রথম {processed} টি পৃষ্ঠা বিশ্লেষণ করা হয়েছে; পৃষ্ঠা {pages} বিশ্লেষণ করা হয়নি।",
+        "failed_pages": "পৃষ্ঠা {pages} থেকে টেক্সট সংগ্রহ বা ওসিআর ব্যর্থ হয়েছে।",
+        "scanned_empty_pages": "স্ক্যান করা পৃষ্ঠা {pages}-এ পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।",
+        "text_truncated": "এই রিপোর্টটি অনেক বড় ছিল: {total} টি অংশের মধ্যে {processed} টি অংশ বিশ্লেষণ করা হয়েছে; বাকি অংশগুলো প্রক্রিয়া করা হয়নি।",
+        "failed_chunks": "অংশ {chunks} সংগ্রহের সময় ব্যর্থ হয়েছে এবং এই বিশ্লেষণে অন্তর্ভুক্ত করা হয়নি।",
+        "uncertainty_label": "দ্রষ্টব্য",
+    },
+    "mr": {
+        "heading": "आंशिक विश्लेषण सूचना",
+        "skipped_pages": "{total} पैकी फक्त पहिल्या {processed} पानांचे विश्लेषण केले गेले; पाने {pages} विश्लेषित झाली नाहीत.",
+        "failed_pages": "पान {pages} वरून मजकूर काढणे किंवा ओसीआर अयशस्वी झाले.",
+        "scanned_empty_pages": "स्कॅन केलेल्या पान {pages} वर वाचण्यायोग्य मजकूर आढळला नाही.",
+        "text_truncated": "हा अहवाल खूप मोठा होता: {total} भागांपैकी {processed} भागांचे विश्लेषण झाले; उर्वरित भाग प्रक्रिया केले गेले नाहीत.",
+        "failed_chunks": "भाग {chunks} काढताना त्रुटी आली आणि ते या विश्लेषणात समाविष्ट केले गेले नाहीत.",
+        "uncertainty_label": "टीप",
+    },
 }
+
+_PARTIAL_NOTICE_HEADING = {code: vals["heading"] for code, vals in _PARTIAL_WARNING_STRINGS.items()}
 
 
 def _split_text_into_chunks(text: str, chunk_size: int) -> list[str]:
@@ -730,38 +796,55 @@ def analyze_medical_report_structured(
     total_pages: Optional[int] = None
     processed_pages: list[int] = []
     unprocessed_pages: list[int] = []
+    warning_strings = _PARTIAL_WARNING_STRINGS.get(lang_code, _PARTIAL_WARNING_STRINGS["en"])
 
     if isinstance(extraction_meta, dict):
         total_pages = extraction_meta.get("total_pages")
         processed_pages = list(extraction_meta.get("processed_pages") or [])
         skipped_pages = list(extraction_meta.get("skipped_pages") or [])
         failed_pages = list(extraction_meta.get("failed_pages") or [])
-        empty_pages = list(extraction_meta.get("empty_pages") or [])
-        unprocessed_pages = sorted(set(skipped_pages + failed_pages))
+        if "scanned_empty_pages" in extraction_meta:
+            scanned_empty_pages = list(extraction_meta.get("scanned_empty_pages") or [])
+        else:
+            # Backward compatibility for legacy cached metadata created before scanned_empty_pages
+            legacy_empty = list(extraction_meta.get("empty_pages") or [])
+            scanned_empty_pages = legacy_empty if extraction_meta.get("is_scanned_pdf") else []
+
+        unprocessed_pages = sorted(set(skipped_pages + failed_pages + scanned_empty_pages))
         if skipped_pages:
+            pages_str = ", ".join(map(str, skipped_pages[:20])) + ("..." if len(skipped_pages) > 20 else "")
             partial_warnings.append(
-                f"Only the first {len(processed_pages)} of {total_pages} pages were processed; "
-                f"pages {', '.join(map(str, skipped_pages[:20]))}"
-                f"{'...' if len(skipped_pages) > 20 else ''} were not analyzed."
+                warning_strings["skipped_pages"].format(
+                    processed=len(processed_pages),
+                    total=total_pages,
+                    pages=pages_str,
+                )
             )
         if failed_pages:
+            pages_str = ", ".join(map(str, failed_pages[:20])) + ("..." if len(failed_pages) > 20 else "")
             partial_warnings.append(
-                f"Text extraction or OCR failed on page(s): {', '.join(map(str, failed_pages[:20]))}."
+                warning_strings["failed_pages"].format(pages=pages_str)
             )
-        if empty_pages and extraction_meta.get("is_scanned_pdf"):
+        if scanned_empty_pages:
+            pages_str = ", ".join(map(str, scanned_empty_pages[:20])) + (
+                "..." if len(scanned_empty_pages) > 20 else ""
+            )
             partial_warnings.append(
-                f"No readable text was detected on scanned page(s): {', '.join(map(str, empty_pages[:20]))}."
+                warning_strings["scanned_empty_pages"].format(pages=pages_str)
             )
 
     if text_truncated:
         partial_warnings.append(
-            f"This report was very long: {len(chunks)} of {total_chunks_available} sections were analyzed; "
-            f"remaining sections were not processed."
+            warning_strings["text_truncated"].format(
+                processed=len(chunks),
+                total=total_chunks_available,
+            )
         )
     if failed_chunk_indices:
         partial_warnings.append(
-            f"Section(s) {', '.join(map(str, failed_chunk_indices))} failed during extraction and "
-            f"were not included in this analysis."
+            warning_strings["failed_chunks"].format(
+                chunks=", ".join(map(str, failed_chunk_indices))
+            )
         )
 
     is_partial = bool(partial_warnings)
@@ -812,7 +895,11 @@ def analyze_medical_report_structured(
     return structured
 
 
-def _format_measurement_block(m: LabMeasurement, labels: dict[str, str]) -> list[str]:
+def _format_measurement_block(
+    m: LabMeasurement,
+    labels: dict[str, str],
+    uncertainty_label: str = "Note",
+) -> list[str]:
     unit_part = f" {m.unit}" if m.unit else ""
     range_part = f" | {labels['ref_label']}: {m.reference_range}" if m.reference_range else ""
     page_part = f" ({m.page_reference})" if m.page_reference else ""
@@ -829,7 +916,7 @@ def _format_measurement_block(m: LabMeasurement, labels: dict[str, str]) -> list
 
     lines = [f"- **{m.test_name}**: {m.measured_value}{unit_part}{range_part}{page_part} — **{status_txt}**"]
     if m.extraction_uncertainty:
-        lines.append(f"  Note: {m.extraction_uncertainty}")
+        lines.append(f"  {uncertainty_label}: {m.extraction_uncertainty}")
     if m.what_it_measures:
         lines.append(f"  {labels['measures_label']}: {m.what_it_measures}")
     if m.explanation:
@@ -850,6 +937,9 @@ def format_report_markdown(structured: ReportAnalysisStructured) -> str:
     """Render Green/Red/Yellow structured analysis into clean localized markdown for the web UI."""
     lang_code = normalize_language(structured.language)
     labels = _REPORT_UI_STRINGS.get(lang_code, _REPORT_UI_STRINGS["en"])
+    uncertainty_label = _PARTIAL_WARNING_STRINGS.get(
+        lang_code, _PARTIAL_WARNING_STRINGS["en"]
+    )["uncertainty_label"]
 
     sections: list[str] = []
 
@@ -871,21 +961,30 @@ def format_report_markdown(structured: ReportAnalysisStructured) -> str:
 
     # 1. Green — Looking Normal
     if structured.green_normal:
-        green_lines = [line for m in structured.green_normal for line in _format_measurement_block(m, labels)]
+        green_lines = [
+            line for m in structured.green_normal
+            for line in _format_measurement_block(m, labels, uncertainty_label)
+        ]
         sections.append(f"## 1. {labels['green_h']}\n" + "\n".join(green_lines))
     else:
         sections.append(f"## 1. {labels['green_h']}\n{labels['none_in_cat']}")
 
     # 2. Red — Needs Attention
     if structured.red_attention:
-        red_lines = [line for m in structured.red_attention for line in _format_measurement_block(m, labels)]
+        red_lines = [
+            line for m in structured.red_attention
+            for line in _format_measurement_block(m, labels, uncertainty_label)
+        ]
         sections.append(f"## 2. {labels['red_h']}\n" + "\n".join(red_lines))
     else:
         sections.append(f"## 2. {labels['red_h']}\n{labels['none_in_cat']}")
 
     # 3. Yellow — Needs Review
     if structured.yellow_review:
-        yellow_lines = [line for m in structured.yellow_review for line in _format_measurement_block(m, labels)]
+        yellow_lines = [
+            line for m in structured.yellow_review
+            for line in _format_measurement_block(m, labels, uncertainty_label)
+        ]
         sections.append(f"## 3. {labels['yellow_h']}\n" + "\n".join(yellow_lines))
     else:
         sections.append(f"## 3. {labels['yellow_h']}\n{labels['none_in_cat']}")

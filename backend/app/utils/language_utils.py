@@ -1,3 +1,4 @@
+import hashlib
 import re
 from typing import Callable, Literal, Optional
 
@@ -15,10 +16,16 @@ _USER_LANG_CACHE: SharedTTLCache[Optional[str]] = SharedTTLCache(
 )
 
 
+def _user_lang_cache_key(user_email: str) -> str:
+    """Stable cross-instance hashed cache key (no memory address or raw email in Redis)."""
+    normalized = user_email.strip().lower()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
+
+
 def invalidate_user_language_cache(user_email: Optional[str]) -> None:
     if not user_email:
         return
-    _USER_LANG_CACHE.delete(f"{id(users_collection)}:{user_email.strip().lower()}")
+    _USER_LANG_CACHE.delete(_user_lang_cache_key(user_email))
 
 SUPPORTED_LANGUAGES: dict[str, tuple[str, str]] = {
     "en": ("English", "English"),
@@ -318,7 +325,7 @@ def get_saved_user_language(user_email: Optional[str]) -> Optional[str]:
     if not user_email:
         return None
     normalized_email = user_email.strip().lower()
-    cache_key = f"{id(users_collection)}:{normalized_email}"
+    cache_key = _user_lang_cache_key(normalized_email)
     hit, cached = _USER_LANG_CACHE.get(cache_key)
     if hit:
         return cached

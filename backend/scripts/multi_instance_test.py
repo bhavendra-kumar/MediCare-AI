@@ -169,6 +169,7 @@ class LeastConnLoadBalancer:
 
 def spawn_api(instance_id: str, port: int) -> subprocess.Popen:
     env = os.environ.copy()
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
     env.update(
         {
             "ENVIRONMENT": "production",
@@ -177,7 +178,8 @@ def spawn_api(instance_id: str, port: int) -> subprocess.Popen:
             "MONGO_DB_NAME": TEST_DB,
             "MONGO_MAX_POOL_SIZE": "15",
             "MONGO_MIN_POOL_SIZE": "2",
-            "REDIS_URL": "",
+            "MONGO_MAX_CONNECTING": "4",
+            "REDIS_URL": redis_url,
             "STORAGE_BACKEND": "mongodb_gridfs",
             "JOB_INLINE_FALLBACK": "false",
             "JOB_MAX_QUEUED": "50",
@@ -191,7 +193,7 @@ def spawn_api(instance_id: str, port: int) -> subprocess.Popen:
             "JWT_EXPIRY_HOURS": "24",
             "CORS_ORIGINS": "*",
             "SHUTDOWN_GRACE_SECONDS": "5",
-            "RATE_LIMIT_BACKEND": "mongo",
+            "RATE_LIMIT_BACKEND": "auto" if redis_url else "mongo",
         }
     )
     return subprocess.Popen(
@@ -216,6 +218,7 @@ def spawn_api(instance_id: str, port: int) -> subprocess.Popen:
 
 def spawn_worker(worker_name: str) -> subprocess.Popen:
     env = os.environ.copy()
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
     env.update(
         {
             "ENVIRONMENT": "production",
@@ -224,7 +227,8 @@ def spawn_worker(worker_name: str) -> subprocess.Popen:
             "MONGO_DB_NAME": TEST_DB,
             "MONGO_MAX_POOL_SIZE": "10",
             "MONGO_MIN_POOL_SIZE": "1",
-            "REDIS_URL": "",
+            "MONGO_MAX_CONNECTING": "4",
+            "REDIS_URL": redis_url,
             "STORAGE_BACKEND": "mongodb_gridfs",
             "JOB_WORKER_CONCURRENCY": "2",
             "JOB_POLL_INTERVAL_SECONDS": "0.2",

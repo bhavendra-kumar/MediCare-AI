@@ -24,6 +24,7 @@ from app.config.settings import (
     get_job_lease_seconds,
     get_job_poll_interval_seconds,
     get_job_worker_concurrency,
+    get_shutdown_grace_seconds,
 )
 from app.database.db import check_db_health, close_db_client, worker_heartbeats_collection
 from app.database.indexes import ensure_indexes
@@ -32,7 +33,7 @@ from app.services.report_job_service import (
     execute_claimed_job,
     release_job_on_shutdown,
 )
-from app.utils.logging_config import configure_logging, get_logger
+from app.utils.logging_config import configure_logging, get_logger, request_id_ctx
 from app.utils.metrics import get_process_rss_bytes
 from app.utils.redis_client import close_redis_client
 
@@ -89,6 +90,8 @@ def _heartbeat_daemon(worker_id: str, concurrency: int) -> None:
 def _run_job_wrapper(job_doc: dict, worker_id: str) -> None:
     global _jobs_processed
     job_id = str(job_doc["job_id"])
+    req_id = str(job_doc.get("request_id") or f"job-{job_id[:8]}")
+    req_token = request_id_ctx.set(req_id)
     with _in_flight_lock:
         _in_flight_jobs.add(job_id)
     try:
@@ -99,6 +102,7 @@ def _run_job_wrapper(job_doc: dict, worker_id: str) -> None:
     finally:
         with _in_flight_lock:
             _in_flight_jobs.discard(job_id)
+        request_id_ctx.reset(req_token)
 
 
 def run_worker() -> None:
@@ -155,8 +159,9 @@ def run_worker() -> None:
                 fut = pool.submit(_run_job_wrapper, job_doc, worker_id)
                 futures.append(fut)
         finally:
-            logger.info("Worker %s stopping; waiting up to 15s for in-flight jobs.", worker_id)
-            deadline = time.monotonic() + 15.0
+            grace_s = max(1.0, get_shutdown_grace_seconds())
+            logger.info("Worker %s stopping; waiting up to %.0fs for in-flight jobs.", worker_id, grace_s)
+            deadline = time.monotonic() + grace_s
             for fut in futures:
                 remaining = max(0.1, deadline - time.monotonic())
                 try:

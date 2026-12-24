@@ -41,6 +41,77 @@ DEFAULT_DOCTORS = [
 ]
 
 
+_SOURCE_JOB_PARTIAL_FILTER = {"source_job_id": {"$type": "string"}}
+
+
+def _ensure_source_job_unique_index(collection, index_name: str) -> bool:
+    """
+    Ensure a partial unique index on (user_id, source_job_id) that ONLY indexes
+    documents with a string source_job_id. Replaces any legacy compound sparse index
+    safely without touching unrelated indexes or existing user data.
+    """
+    expected_key = [("user_id", ASCENDING), ("source_job_id", ASCENDING)]
+    try:
+        existing_indexes = collection.index_information()
+        existing = existing_indexes.get(index_name)
+        if existing is not None:
+            key_matches = list(existing.get("key", [])) == expected_key
+            unique_ok = existing.get("unique") is True
+            sparse_set = bool(existing.get("sparse"))
+            partial_matches = existing.get("partialFilterExpression") == _SOURCE_JOB_PARTIAL_FILTER
+            if key_matches and unique_ok and not sparse_set and partial_matches:
+                return True
+            logger.warning(
+                "Replacing legacy/mismatched index '%s' on '%s' (sparse=%s, partial=%s).",
+                index_name,
+                collection.name,
+                sparse_set,
+                existing.get("partialFilterExpression"),
+            )
+            collection.drop_index(index_name)
+
+        duplicates = list(
+            collection.aggregate(
+                [
+                    {"$match": _SOURCE_JOB_PARTIAL_FILTER},
+                    {
+                        "$group": {
+                            "_id": {"user_id": "$user_id", "source_job_id": "$source_job_id"},
+                            "count": {"$sum": 1},
+                        }
+                    },
+                    {"$match": {"count": {"$gt": 1}}},
+                    {"$limit": 5},
+                ]
+            )
+        )
+        if duplicates:
+            logger.error(
+                "Cannot create partial unique index '%s' on '%s': found %d duplicate (user_id, source_job_id) group(s).",
+                index_name,
+                collection.name,
+                len(duplicates),
+            )
+            return False
+
+        collection.create_index(
+            expected_key,
+            name=index_name,
+            unique=True,
+            partialFilterExpression=_SOURCE_JOB_PARTIAL_FILTER,
+            background=True,
+        )
+        return True
+    except Exception as idx_exc:
+        logger.error(
+            "Failed to create partial unique index '%s' on '%s': %s",
+            index_name,
+            getattr(collection, "name", "unknown"),
+            type(idx_exc).__name__,
+        )
+        return False
+
+
 def ensure_indexes() -> None:
     """Create required MongoDB indexes safely without crashing startup on offline DB."""
     try:
@@ -54,32 +125,18 @@ def ensure_indexes() -> None:
             sparse=True,
             background=True,
         )
-        try:
-            reports_collection.create_index(
-                [("user_id", ASCENDING), ("source_job_id", ASCENDING)],
-                name="uniq_report_source_job",
-                unique=True,
-                sparse=True,
-                background=True,
-            )
-        except Exception as idx_exc:
-            logger.warning("Could not create uniq_report_source_job index: %s", type(idx_exc).__name__)
+        report_job_idx_ok = _ensure_source_job_unique_index(
+            reports_collection, "uniq_report_source_job"
+        )
         appointments_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         appointments_collection.create_index(
             [("doctor", ASCENDING), ("date", ASCENDING), ("slot_time", ASCENDING)],
             background=True,
         )
         skin_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
-        try:
-            skin_collection.create_index(
-                [("user_id", ASCENDING), ("source_job_id", ASCENDING)],
-                name="uniq_skin_source_job",
-                unique=True,
-                sparse=True,
-                background=True,
-            )
-        except Exception as idx_exc:
-            logger.warning("Could not create uniq_skin_source_job index: %s", type(idx_exc).__name__)
+        skin_job_idx_ok = _ensure_source_job_unique_index(
+            skin_collection, "uniq_skin_source_job"
+        )
         conversations_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
         conversations_collection.create_index([("user_id", ASCENDING), ("_id", DESCENDING)], background=True)
         notifications_collection.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)], background=True)
@@ -154,6 +211,13 @@ def ensure_indexes() -> None:
             doctors_collection.insert_many([dict(doc) for doc in DEFAULT_DOCTORS])
             logger.info("Seeded default doctors into empty doctors collection.")
 
-        logger.info("MongoDB indexes ensured successfully.")
+        if report_job_idx_ok and skin_job_idx_ok:
+            logger.info("MongoDB indexes ensured successfully.")
+        else:
+            logger.warning(
+                "MongoDB indexes ensured with partial unique index warnings (report=%s, skin=%s).",
+                report_job_idx_ok,
+                skin_job_idx_ok,
+            )
     except Exception as exc:
         logger.warning("Could not ensure MongoDB indexes at startup: %s", type(exc).__name__)

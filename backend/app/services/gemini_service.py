@@ -57,8 +57,6 @@ _client_lock = threading.Lock()
 _cached_client: Optional[genai.Client] = None
 _cached_key: str = ""
 _cached_timeout_ms: int = 0
-_cooldown_lock = threading.Lock()
-_model_cooldowns: dict[str, float] = {}
 
 _FAST_MODEL_PREFERENCE = [
     "gemini-3.5-flash-lite",
@@ -238,23 +236,15 @@ def _record_model_failure(model_name: str, error_kind: str) -> None:
         ttl = 300.0
     elif error_kind == "transient":
         ttl = 120.0
-    with _cooldown_lock:
-        _model_cooldowns[model_name] = time.monotonic() + ttl
     record_shared_model_failure(model_name, ttl)
 
 
 def _clear_model_cooldown(model_name: str) -> None:
-    with _cooldown_lock:
-        _model_cooldowns.pop(model_name, None)
     clear_shared_model_cooldown(model_name)
 
 
 def _prioritize_healthy_models(models: list[str]) -> list[str]:
-    now = time.monotonic()
-    with _cooldown_lock:
-        local_cooled = {m for m in models if _model_cooldowns.get(m, 0.0) > now}
-    shared_cooled = get_cooled_down_models(models)
-    cooled = local_cooled | shared_cooled
+    cooled = get_cooled_down_models(models)
     healthy = [m for m in models if m not in cooled]
     return healthy or models
 

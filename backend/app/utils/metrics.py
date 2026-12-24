@@ -35,6 +35,15 @@ def get_process_rss_bytes() -> int:
         return 0
 
 
+def get_process_cpu_seconds() -> float:
+    """Return cumulative user + system CPU time in seconds using stdlib only."""
+    try:
+        times = os.times()
+        return round(float(times.user + times.system), 3)
+    except Exception:
+        return 0.0
+
+
 class RuntimeMetrics:
     """Thread-safe bounded rolling metrics for API, DB, OCR, and AI latencies."""
 

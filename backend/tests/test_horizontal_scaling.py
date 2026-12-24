@@ -214,6 +214,32 @@ class HorizontalScalingUnitTests(unittest.TestCase):
             self.assertEqual(claimed["job_id"], test_job_id)
             self.assertEqual(claimed["worker_id"], "new-worker-2")
             self.assertEqual(claimed["attempts"], 2)
+
+            # Worker B finishes and marks job completed; stale Worker A must not overwrite it
+            self.assertTrue(
+                report_job_service._update_job(
+                    test_job_id,
+                    {"status": "completed", "result": {"id": "winner-B"}},
+                    worker_id="new-worker-2",
+                )
+            )
+            self.assertFalse(
+                report_job_service._update_job(
+                    test_job_id,
+                    {"status": "failed", "error_code": "STALE"},
+                    worker_id="dead-worker-1",
+                )
+            )
+            self.assertFalse(
+                report_job_service._update_job(
+                    test_job_id,
+                    {"status": "failed", "error_code": "LATE_SAME_WORKER"},
+                    worker_id="new-worker-2",
+                )
+            )
+            persisted = jobs_col.find_one({"job_id": test_job_id})
+            self.assertEqual(persisted["status"], "completed")
+            self.assertEqual(persisted["result"]["id"], "winner-B")
         finally:
             jobs_col.delete_many({"job_id": test_job_id})
 
